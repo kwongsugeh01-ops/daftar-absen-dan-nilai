@@ -1,0 +1,6 @@
+{
+  "name": "SIAS - Sistem Informasi Akademik Siswa",
+  "description": "Sistem Informasi Akademik Siswa (SIAS) lokal berbasis browser untuk mengelola data siswa, kelas, absensi harian, rekap kehadiran, nilai, dan rapor siswa secara offline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
