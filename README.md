@@ -6,6 +6,7 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3.3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Dexie.js](https://img.shields.io/badge/IndexedDB-Dexie_4.4.7-7B3FE4?style=flat-square)](https://dexie.org/)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-6D546E?style=flat-square)](https://vite-plugin-pwa.netlify.app/)
+[![Cloudflare Pages](https://img.shields.io/badge/Cloudflare_Pages-Ready-F38020?style=flat-square&logo=cloudflarepages&logoColor=white)](https://pages.cloudflare.com/)
 
 > **SIAS (Sistem Informasi Akademik Siswa)** adalah aplikasi web manajemen akademik sekolah berbasis **Local-First & Offline-First Progressive Web App (PWA)** untuk mengelola data kelas, biodata siswa, absensi harian, rekapitulasi kehadiran, penilaian akademik berbobot, hingga pencetakan rapor resmi (PDF) secara mandiri di perangkat pengguna tanpa ketergantungan server, cloud, maupun koneksi internet.
 
@@ -20,7 +21,7 @@
 5. [Cara Kerja Sistem](#-cara-kerja-sistem)
 6. [Alur Kerja Sistem (Flowchart)](#-alur-kerja-sistem-flowchart)
 7. [Desain & Struktur Database Lengkap](#-desain--struktur-database-lengkap)
-8. [Panduan Instalasi & Pengembangan](#-panduan-instalasi--pengembangan)
+8. [Panduan Instalasi, Pengembangan & Deployment Cloudflare Pages](#-panduan-instalasi--pengembangan)
 9. [Alur Operasional Penggunaan](#-alur-operasional-penggunaan)
 
 ---
@@ -108,12 +109,16 @@ flowchart TB
 
 ```text
 /
+├── .node-version                   # Penentu versi Node.js (v22) otomatis untuk Cloudflare Pages
 ├── index.html                      # Entry HTML, metadata SEO/OG, dan pemuatan font Google
 ├── metadata.json                   # Metadata identitas aplikasi
 ├── package.json                    # Daftar dependensi dan skrip npm
 ├── tsconfig.json                   # Konfigurasi TypeScript
 ├── vite.config.ts                  # Konfigurasi Vite, Tailwind, dan VitePWA (Workbox)
-├── public/                         # Aset statis & ikon PWA
+├── wrangler.toml                   # Konfigurasi output build Cloudflare Pages (dist)
+├── public/                         # Aset statis, ikon PWA & aturan Cloudflare Pages
+│   ├── _headers                    # Aturan HTTP Cache-Control & MIME type PWA di Cloudflare Pages
+│   ├── _redirects                  # Fallback routing SPA (/* /index.html 200) di Cloudflare Pages
 │   ├── icon.svg
 │   ├── apple-touch-icon.png
 │   ├── pwa-192x192.png
@@ -588,6 +593,30 @@ Saat mengekspor seluruh database ke Excel (`SIAS_Data_Lengkap_YYYY-MM-DD.xlsx`),
    npm run preview
    ```
    > **Catatan PWA Offline:** Fitur *offline* penuh dari Service Worker bekerja optimal pada hasil `npm run build` / `npm run preview` (atau saat *devOptions* aktif). Setelah dimuat sekali, coba matikan koneksi internet atau aktifkan mode *Offline* pada *DevTools -> Network* untuk menguji ketahanan luring.
+
+### Panduan Deployment ke Cloudflare Pages
+
+Proyek ini telah dikonfigurasi penuh untuk **Cloudflare Pages** menggunakan file:
+- `public/_redirects`: Menangani *SPA fallback routing* (`/* /index.html 200`).
+- `public/_headers`: Mengatur header `Cache-Control` untuk `/sw.js`, `/manifest.webmanifest` (`application/manifest+json`), dan *immutable cache* untuk `/assets/*`.
+- `wrangler.toml`: Mendefinisikan `pages_build_output_dir = "dist"`.
+- `.node-version`: Menetapkan versi Node.js `22` pada *build image* Cloudflare Pages.
+
+#### Metode 1: Deploy Otomatis via GitHub (Dashboard Cloudflare)
+1. Unggah (*push*) kode proyek ini ke repositori **GitHub** Anda.
+2. Buka **Cloudflare Dashboard** $\rightarrow$ **Workers & Pages** $\rightarrow$ **Create** $\rightarrow$ tab **Pages** $\rightarrow$ **Connect to Git**.
+3. Pilih repositori GitHub SIAS Anda, lalu masukkan pengaturan *Build* berikut:
+   - **Framework preset**: `Vite` (atau `None`)
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+4. Klik **Save and Deploy**. Cloudflare Pages akan membaca `.node-version` (`22`), mem-build aset PWA beserta `_headers` dan `_redirects` ke folder `dist`, lalu mempublikasikan aplikasi Anda.
+
+#### Metode 2: Deploy Langsung via Wrangler CLI
+Anda juga dapat men-deploy langsung dari terminal lokal menggunakan skrip yang sudah disiapkan:
+```bash
+npm run pages:deploy
+```
+*(Perintah di atas menjalankan `vite build` lalu mengunggah folder `dist` ke Cloudflare Pages menggunakan `npx wrangler pages deploy dist --project-name=sias-akademik-siswa`.)*
 
 ---
 

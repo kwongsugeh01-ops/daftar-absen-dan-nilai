@@ -18,8 +18,8 @@ export default defineConfig(() => {
           name: 'SIAS — Sistem Informasi Akademik Siswa',
           short_name: 'SIAS',
           description: 'Aplikasi administrasi akademik sekolah offline untuk data siswa, absensi, dan nilai.',
-          theme_color: '#0F2547',
-          background_color: '#F8FAFC',
+          theme_color: '#6D546E',
+          background_color: '#FAF8F5',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -46,6 +46,8 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallback: '/index.html',
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
