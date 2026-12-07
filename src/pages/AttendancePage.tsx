@@ -250,34 +250,34 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
             </div>
 
             {classStudents.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                 <button
                   type="button"
                   onClick={handleMarkAllPresent}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[#D5C6D3] bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-[#423243] hover:bg-white whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full border border-[#D5C6D3] bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-[#423243] hover:bg-white whitespace-nowrap shrink-0"
                 >
-                  <CheckCheck className="h-4 w-4 text-emerald-600" />
-                  Tandai Semua Hadir
+                  <CheckCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>Semua Hadir</span>
                 </button>
 
                 {hasSavedAttendance && !isEditingSaved && (
                   <button
                     type="button"
                     onClick={() => setIsEditingSaved(true)}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[#8B748C] bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-[#6D546E] hover:bg-white whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full border border-[#8B748C] bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-[#6D546E] hover:bg-white whitespace-nowrap shrink-0"
                   >
-                    <Edit3 className="h-4 w-4" />
-                    Edit Absensi
+                    <Edit3 className="h-4 w-4 shrink-0" />
+                    <span>Edit Absensi</span>
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => setResetConfirmOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full border border-red-200 bg-[#FAF8F5] px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 whitespace-nowrap shrink-0"
                 >
-                  <RotateCcw className="h-4 w-4" />
-                  Reset Absensi
+                  <RotateCcw className="h-4 w-4 shrink-0" />
+                  <span>Reset Absensi</span>
                 </button>
 
                 <motion.button
@@ -286,10 +286,10 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
                   type="button"
                   disabled={saving || (hasSavedAttendance && !isEditingSaved)}
                   onClick={handleSaveAttendance}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#6D546E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#574158] disabled:opacity-45 whitespace-nowrap shrink-0"
+                  className="col-span-2 sm:col-span-1 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-full bg-[#6D546E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#574158] disabled:opacity-45 whitespace-nowrap shrink-0"
                 >
-                  <Save className="h-4 w-4" />
-                  {saving ? 'Menyimpan...' : 'Simpan Absensi'}
+                  <Save className="h-4 w-4 shrink-0" />
+                  <span>{saving ? 'Menyimpan...' : 'Simpan Absensi'}</span>
                 </motion.button>
               </div>
             )}
@@ -333,7 +333,93 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
         />
       ) : (
         <AnimatedSection delay={0.05}>
-          <div className="overflow-hidden rounded-[22px] border border-[#D9CCD7] bg-white shadow-xs">
+          {/* Mobile & Tablet Card View — Zero horizontal scroll, all 4 status buttons visible */}
+          <div className="space-y-3 lg:hidden">
+            {classStudents.map((s, idx) => {
+              const sid = s.id!;
+              const entry = drafts[sid] ?? { status: 'Hadir', notes: '' };
+              const locked = hasSavedAttendance && !isEditingSaved;
+
+              return (
+                <motion.div
+                  key={sid}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.18) }}
+                  className="rounded-[20px] border border-[#D9CCD7] bg-white p-4 shadow-xs space-y-3"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#423243] break-words">
+                        <span className="mr-1.5 font-mono text-xs text-[#8B748C] tabular-nums">
+                          {idx + 1}.
+                        </span>
+                        {s.fullName}
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs text-[#756276] tabular-nums">
+                        NIS {s.nis}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* All 4 attendance statuses rendered side-by-side in 4 equal columns without horizontal scrolling */}
+                  <div
+                    className="grid grid-cols-4 gap-1.5 w-full"
+                    role="group"
+                    aria-label={`Status kehadiran ${s.fullName}`}
+                  >
+                    {STATUS_OPTIONS.map((opt) => {
+                      const active = entry.status === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => updateStudentDraft(sid, { status: opt.value })}
+                          aria-pressed={active}
+                          className={`flex min-h-[44px] w-full items-center justify-center rounded-xl border px-1 py-2 text-xs font-semibold transition-colors ${
+                            active
+                              ? opt.activeClass
+                              : 'border-[#D5C6D3] bg-[#FAF8F5] text-[#574158] hover:bg-[#ECE4EB]'
+                          } ${locked ? 'cursor-not-allowed opacity-75' : ''}`}
+                        >
+                          {opt.value}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div>
+                    <input
+                      type="text"
+                      disabled={locked}
+                      value={entry.notes}
+                      onChange={(e) => updateStudentDraft(sid, { notes: e.target.value })}
+                      placeholder={locked ? 'Tidak ada catatan' : 'Catatan kehadiran (opsional)...'}
+                      className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2.5 text-xs text-[#423243] placeholder:text-[#8E7A8F] focus:border-[#6D546E] focus:bg-white focus:outline-none disabled:opacity-75"
+                    />
+                  </div>
+                </motion.div>
+              );
+            })}
+
+            {(!hasSavedAttendance || isEditingSaved) && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSaveAttendance}
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-[#6D546E] px-5 py-3 text-sm font-semibold text-white hover:bg-[#574158] disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{saving ? 'Menyimpan...' : 'Simpan Absensi'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden lg:block overflow-hidden rounded-[22px] border border-[#D9CCD7] bg-white shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[#E5DAE4] bg-[#ECE4EB]/65 text-xs font-semibold text-[#574158]">

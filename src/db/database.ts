@@ -5,8 +5,10 @@ import type {
   BackupPayload,
   GradeRecord,
   SchoolClass,
+  SchoolLevel,
   Student,
 } from '../types/academic';
+import { clearPreferences } from '../utils/preferences';
 
 export const DEFAULT_SUBJECTS = [
   'Pendidikan Agama & Budi Pekerti',
@@ -21,13 +23,50 @@ export const DEFAULT_SUBJECTS = [
   'Informatika',
 ];
 
+export const SUBJECTS_BY_LEVEL: Record<SchoolLevel, string[]> = {
+  PAUD: [
+    'Nilai Agama & Budi Pekerti',
+    'Fisik Motorik',
+    'Kognitif',
+    'Bahasa',
+    'Sosial Emosional',
+    'Seni & Kreativitas',
+  ],
+  SD: [
+    'Pendidikan Agama & Budi Pekerti',
+    'Pendidikan Pancasila',
+    'Bahasa Indonesia',
+    'Matematika',
+    'IPAS (Ilmu Pengetahuan Alam & Sosial)',
+    'Bahasa Inggris',
+    'Seni Budaya',
+    'Pendidikan Jasmani (PJOK)',
+    'Muatan Lokal',
+  ],
+  SMP: DEFAULT_SUBJECTS,
+  SMA: [
+    'Pendidikan Agama & Budi Pekerti',
+    'Pendidikan Pancasila (PPKn)',
+    'Bahasa Indonesia',
+    'Matematika',
+    'Bahasa Inggris',
+    'Ilmu Pengetahuan Alam (IPA)',
+    'Ilmu Pengetahuan Sosial (IPS)',
+    'Sejarah Indonesia',
+    'Seni Budaya',
+    'Pendidikan Jasmani (PJOK)',
+    'Informatika',
+  ],
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'main',
-  schoolName: 'SMA Negeri Harapan Bangsa',
-  schoolAddress: 'Jl. Pendidikan No. 12, Indonesia',
+  schoolName: '',
+  schoolLevel: undefined,
+  schoolAddress: '',
   schoolLogo: '',
-  principalName: 'Kepala Sekolah',
-  operatorName: 'Operator Akademik',
+  principalName: '',
+  operatorName: '',
   activeAcademicYear: '2025/2026',
   activeSemester: 'Ganjil',
   subjects: DEFAULT_SUBJECTS,
@@ -44,6 +83,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     { grade: 'C', minScore: 70, label: 'Cukup' },
     { grade: 'D', minScore: 0, label: 'Perlu Bimbingan' },
   ],
+  onboardingCompleted: false,
 };
 
 class SIASDatabase extends Dexie {
@@ -75,10 +115,52 @@ export async function ensureAppSettings(): Promise<AppSettings> {
   }
   const existing = await db.settings.get('main');
   if (existing) {
-    return existing;
+    if (existing.onboardingCompleted === undefined) {
+      const [classesCount, studentsCount] = await Promise.all([
+        db.classes.count(),
+        db.students.count(),
+      ]);
+      const isLegacyDefaultName =
+        !existing.schoolName || existing.schoolName === 'SMA Negeri Harapan Bangsa';
+      const hasCustomSchool = classesCount > 0 || studentsCount > 0 || !isLegacyDefaultName;
+      const upgraded: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...existing,
+        schoolName: hasCustomSchool ? existing.schoolName : '',
+        schoolAddress: hasCustomSchool ? existing.schoolAddress : '',
+        schoolLevel: hasCustomSchool ? existing.schoolLevel ?? 'SMA' : undefined,
+        onboardingCompleted: hasCustomSchool,
+      };
+      await db.settings.put(upgraded);
+      return upgraded;
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...existing,
+    };
   }
   await db.settings.put(DEFAULT_SETTINGS);
   return DEFAULT_SETTINGS;
+}
+
+export async function completeOnboardingSetup(input: {
+  schoolName: string;
+  schoolLevel: SchoolLevel;
+  schoolAddress: string;
+}): Promise<AppSettings> {
+  const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  const updated: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...current,
+    id: 'main',
+    schoolName: input.schoolName.trim(),
+    schoolLevel: input.schoolLevel,
+    schoolAddress: input.schoolAddress.trim(),
+    subjects: SUBJECTS_BY_LEVEL[input.schoolLevel] ?? DEFAULT_SUBJECTS,
+    onboardingCompleted: true,
+  };
+  await db.settings.put(updated);
+  return updated;
 }
 
 export async function clearAllAcademicData(): Promise<void> {
@@ -90,7 +172,7 @@ export async function clearAllAcademicData(): Promise<void> {
   });
 }
 
-export async function resetEverythingIncludingSettings(): Promise<void> {
+export async function resetEverythingIncludingSettings(): Promise<AppSettings> {
   await db.transaction(
     'rw',
     [db.classes, db.students, db.attendance, db.grades, db.settings],
@@ -102,6 +184,8 @@ export async function resetEverythingIncludingSettings(): Promise<void> {
       await db.settings.put(DEFAULT_SETTINGS);
     }
   );
+  clearPreferences();
+  return DEFAULT_SETTINGS;
 }
 
 export async function restoreFullBackup(payload: BackupPayload): Promise<void> {
@@ -119,6 +203,8 @@ export async function restoreFullBackup(payload: BackupPayload): Promise<void> {
           ...DEFAULT_SETTINGS,
           ...payload.settings,
           id: 'main',
+          schoolLevel: payload.settings.schoolLevel ?? 'SMA',
+          onboardingCompleted: true,
         });
       }
       if (payload.classes?.length) {

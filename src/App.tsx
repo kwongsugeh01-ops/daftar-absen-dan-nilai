@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { liveQuery } from 'dexie';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { DEFAULT_SETTINGS, db, ensureAppSettings } from './db/database';
+import {
+  DEFAULT_SETTINGS,
+  db,
+  ensureAppSettings,
+  resetEverythingIncludingSettings,
+} from './db/database';
 import type {
   AppSettings,
   AttendanceRecord,
@@ -18,6 +23,7 @@ import {
 } from './utils/preferences';
 import { Layout } from './components/Layout';
 import { ToastContainer, type ToastItem } from './components/Toast';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { DashboardPage } from './pages/DashboardPage';
 import { ClassesPage } from './pages/ClassesPage';
 import { StudentsPage } from './pages/StudentsPage';
@@ -107,6 +113,14 @@ export default function App() {
     });
   };
 
+  const handleResetFromStart = useCallback(async () => {
+    const freshSettings = await resetEverythingIncludingSettings();
+    setSettings(freshSettings);
+    setActivePage('dashboard');
+    setSidebarCollapsed(false);
+    notify('success', 'Aplikasi berhasil direset dari awal. Seluruh data telah dikosongkan.');
+  }, [notify]);
+
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FAF8F5] text-sm text-[#756276]">
@@ -117,6 +131,18 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+      {!settings.onboardingCompleted ? (
+        <WelcomeScreen
+          initialSettings={settings}
+          onCompleted={(updated) => {
+            setSettings(updated);
+            setActivePage('dashboard');
+            saveActivePage('dashboard');
+            notify('success', `Selamat datang! Profil ${updated.schoolName} siap digunakan.`);
+          }}
+          onNotify={notify}
+        />
+      ) : (
       <Layout
         activePage={activePage}
         onNavigate={handleNavigate}
@@ -209,7 +235,11 @@ export default function App() {
             )}
 
             {activePage === 'settings' && (
-              <SettingsPage settings={settings} onNotify={notify} />
+              <SettingsPage
+                settings={settings}
+                onNotify={notify}
+                onResetFromStart={handleResetFromStart}
+              />
             )}
 
             {activePage === 'backup' && (
@@ -220,11 +250,13 @@ export default function App() {
                 grades={grades}
                 settings={settings}
                 onNotify={notify}
+                onResetFromStart={handleResetFromStart}
               />
             )}
           </motion.div>
         </AnimatePresence>
       </Layout>
+      )}
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </MotionConfig>

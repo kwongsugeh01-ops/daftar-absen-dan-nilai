@@ -277,7 +277,10 @@ export const ReportCardPage: React.FC<ReportCardPageProps> = ({
                 <h2 className="font-display text-lg font-bold text-[#423243] sm:text-xl">
                   {settings.schoolName}
                 </h2>
-                <p className="text-xs text-[#756276] sm:text-sm">{settings.schoolAddress}</p>
+                <p className="text-xs text-[#756276] sm:text-sm">
+                  {settings.schoolLevel ? `Jenjang ${settings.schoolLevel} · ` : ''}
+                  {settings.schoolAddress}
+                </p>
               </div>
             </div>
 

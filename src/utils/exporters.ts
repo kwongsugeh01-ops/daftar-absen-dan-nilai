@@ -8,6 +8,7 @@ import type {
   Gender,
   GradeRecord,
   SchoolClass,
+  SchoolLevel,
   SemesterType,
   Student,
 } from '../types/academic';
@@ -39,7 +40,10 @@ function addSchoolPdfHeader(doc: jsPDF, settings: AppSettings, title: string, su
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(71, 85, 105);
-  doc.text(settings.schoolAddress || '-', textStartX, 22);
+  const addressLine = settings.schoolLevel
+    ? `Jenjang ${settings.schoolLevel} · ${settings.schoolAddress || '-'}`
+    : settings.schoolAddress || '-';
+  doc.text(addressLine, textStartX, 22);
 
   doc.setDrawColor(15, 37, 71);
   doc.setLineWidth(0.6);
@@ -640,6 +644,7 @@ export function exportFullBackupExcel(payload: BackupPayload): void {
     {
       id: payload.settings.id,
       schoolName: payload.settings.schoolName,
+      schoolLevel: payload.settings.schoolLevel ?? 'SMA',
       schoolAddress: payload.settings.schoolAddress,
       principalName: payload.settings.principalName,
       operatorName: payload.settings.operatorName,
@@ -694,10 +699,15 @@ export async function parseFullBackupExcelFile(
     const rawSet = XLSX.utils.sheet_to_json<Record<string, string>>(wb.Sheets['Pengaturan']);
     if (rawSet[0]) {
       const row = rawSet[0];
+      const validLevels: SchoolLevel[] = ['PAUD', 'SD', 'SMP', 'SMA'];
+      const parsedLevel = validLevels.includes(row.schoolLevel as SchoolLevel)
+        ? (row.schoolLevel as SchoolLevel)
+        : fallbackSettings.schoolLevel ?? 'SMA';
       settings = {
         ...fallbackSettings,
         id: 'main',
         schoolName: row.schoolName || fallbackSettings.schoolName,
+        schoolLevel: parsedLevel,
         schoolAddress: row.schoolAddress || fallbackSettings.schoolAddress,
         principalName: row.principalName || fallbackSettings.principalName,
         operatorName: row.operatorName || fallbackSettings.operatorName,
@@ -709,6 +719,7 @@ export async function parseFullBackupExcelFile(
         predicateRules: row.predicateRulesJson
           ? JSON.parse(row.predicateRulesJson)
           : fallbackSettings.predicateRules,
+        onboardingCompleted: true,
       };
     }
   }

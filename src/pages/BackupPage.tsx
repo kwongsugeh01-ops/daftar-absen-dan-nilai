@@ -6,6 +6,7 @@ import {
   Download,
   FileJson,
   FileSpreadsheet,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -13,7 +14,6 @@ import {
 import {
   clearAllAcademicData,
   db,
-  resetEverythingIncludingSettings,
   restoreFullBackup,
 } from '../db/database';
 import type {
@@ -40,6 +40,7 @@ interface BackupPageProps {
   grades: GradeRecord[];
   settings: AppSettings;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
+  onResetFromStart: () => Promise<void>;
 }
 
 export const BackupPage: React.FC<BackupPageProps> = ({
@@ -49,6 +50,7 @@ export const BackupPage: React.FC<BackupPageProps> = ({
   grades,
   settings,
   onNotify,
+  onResetFromStart,
 }) => {
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -58,6 +60,9 @@ export const BackupPage: React.FC<BackupPageProps> = ({
     sourceLabel: string;
   } | null>(null);
   const [restoring, setRestoring] = useState(false);
+
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const [wipeStep1Open, setWipeStep1Open] = useState(false);
   const [wipeStep2Open, setWipeStep2Open] = useState(false);
@@ -167,17 +172,29 @@ export const BackupPage: React.FC<BackupPageProps> = ({
     setWiping(true);
     try {
       if (wipeIncludeSettings) {
-        await resetEverythingIncludingSettings();
+        await onResetFromStart();
       } else {
         await clearAllAcademicData();
+        onNotify('success', 'Seluruh data akademik di perangkat ini berhasil dihapus.');
       }
-      onNotify('success', 'Seluruh data akademik di perangkat ini berhasil dihapus.');
       setWipeStep2Open(false);
       setWipeConfirmText('');
     } catch {
       onNotify('error', 'Gagal menghapus data dari database lokal.');
     } finally {
       setWiping(false);
+    }
+  };
+
+  const handleConfirmResetFromStart = async () => {
+    setResetting(true);
+    try {
+      await onResetFromStart();
+      setResetConfirmOpen(false);
+    } catch {
+      onNotify('error', 'Gagal mereset aplikasi dari awal.');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -324,30 +341,65 @@ export const BackupPage: React.FC<BackupPageProps> = ({
       </div>
 
       <AnimatedSection delay={0.14}>
-        <div className="rounded-[22px] border border-red-200 bg-white p-6">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="flex flex-col justify-between rounded-[22px] border border-[#D9CCD7] bg-white p-6 space-y-4">
+            <div>
+              <h3 className="font-display text-base font-bold text-[#423243]">
+                Reset Aplikasi dari Awal
+              </h3>
+              <p className="mt-1 text-sm text-[#756276]">
+                Mengosongkan seluruh data (kelas, siswa, absensi, nilai, serta identitas sekolah)
+                dan mengembalikan aplikasi ke Welcome Screen awal seperti baru pertama kali dibuka.
+              </p>
+            </div>
+            <div>
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setResetConfirmOpen(true)}
+                className="inline-flex items-center gap-2 rounded-full border border-[#6D546E] bg-[#FAF8F5] px-4 py-2 text-xs font-semibold text-[#6D546E] hover:bg-[#ECE4EB] whitespace-nowrap"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Reset dari Awal
+              </motion.button>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between rounded-[22px] border border-red-200 bg-white p-6 space-y-4">
             <div>
               <h3 className="font-display text-base font-bold text-red-700">
-                Hapus Seluruh Data Aplikasi
+                Hapus Seluruh Data Akademik
               </h3>
               <p className="mt-1 text-sm text-[#756276]">
                 Menghapus permanen seluruh data kelas, siswa, absensi, dan nilai dari penyimpanan
                 browser. Pastikan Anda sudah melakukan backup terlebih dahulu.
               </p>
             </div>
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              type="button"
-              onClick={() => setWipeStep1Open(true)}
-              className="inline-flex items-center gap-2 rounded-full bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="h-4 w-4" />
-              Hapus Seluruh Data
-            </motion.button>
+            <div>
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setWipeStep1Open(true)}
+                className="inline-flex items-center gap-2 rounded-full bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+              >
+                <Trash2 className="h-4 w-4" />
+                Hapus Seluruh Data
+              </motion.button>
+            </div>
           </div>
         </div>
       </AnimatedSection>
+
+      <ConfirmModal
+        isOpen={resetConfirmOpen}
+        title="Reset Aplikasi dari Awal?"
+        description="Seluruh data kelas, siswa, absensi, nilai, serta profil sekolah akan dihapus permanen dan aplikasi akan kembali ke Welcome Screen awal."
+        confirmLabel={resetting ? 'Mereset...' : 'Ya, Reset dari Awal'}
+        onConfirm={handleConfirmResetFromStart}
+        onCancel={() => setResetConfirmOpen(false)}
+      />
 
       <ConfirmModal
         isOpen={!!pendingRestore}

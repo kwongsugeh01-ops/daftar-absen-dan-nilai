@@ -50,3 +50,12 @@ export function saveSidebarCollapsed(collapsed: boolean): void {
     // ignore
   }
 }
+
+export function clearPreferences(): void {
+  try {
+    localStorage.removeItem(KEYS.ACTIVE_PAGE);
+    localStorage.removeItem(KEYS.SIDEBAR_COLLAPSED);
+  } catch {
+    // ignore
+  }
+}

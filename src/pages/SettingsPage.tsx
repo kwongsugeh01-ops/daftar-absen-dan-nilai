@@ -1,21 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ImagePlus, Plus, Save, Trash2, X } from 'lucide-react';
+import { ImagePlus, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import { db } from '../db/database';
-import type { AppSettings, GradeWeights, PredicateRule, SemesterType } from '../types/academic';
+import type {
+  AppSettings,
+  GradeWeights,
+  PredicateRule,
+  SchoolLevel,
+  SemesterType,
+} from '../types/academic';
 import { calculateFinalScore, getPredicate, validateWeightsTotal } from '../utils/calculations';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { AnimatedSection } from '../components/MotionPrimitives';
 
 interface SettingsPageProps {
   settings: AppSettings;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
+  onResetFromStart: () => Promise<void>;
 }
 
-export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }) => {
+export const SettingsPage: React.FC<SettingsPageProps> = ({
+  settings,
+  onNotify,
+  onResetFromStart,
+}) => {
   const [form, setForm] = useState<AppSettings>(settings);
   const [newSubject, setNewSubject] = useState('');
   const [recalculateExisting, setRecalculateExisting] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -113,10 +127,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }
         ...form,
         id: 'main',
         schoolName: form.schoolName.trim(),
+        schoolLevel: form.schoolLevel ?? 'SMA',
         schoolAddress: form.schoolAddress.trim(),
         principalName: form.principalName.trim(),
         operatorName: form.operatorName.trim(),
         activeAcademicYear: form.activeAcademicYear.trim() || '2025/2026',
+        onboardingCompleted: true,
       };
 
       await db.transaction('rw', [db.settings, db.grades], async () => {
@@ -188,6 +204,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-[#574158]">
+                Jenjang Pendidikan
+              </label>
+              <select
+                value={form.schoolLevel ?? 'SMA'}
+                onChange={(e) =>
+                  setForm({ ...form, schoolLevel: e.target.value as SchoolLevel })
+                }
+                className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm focus:border-[#6D546E] focus:outline-none"
+              >
+                <option value="PAUD">PAUD (TK / KB / RA)</option>
+                <option value="SD">SD / MI</option>
+                <option value="SMP">SMP / MTs</option>
+                <option value="SMA">SMA / SMK / MA</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-semibold text-[#574158]">
                 Alamat Sekolah
               </label>
               <input
@@ -206,6 +240,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }
                 type="text"
                 value={form.principalName}
                 onChange={(e) => setForm({ ...form, principalName: e.target.value })}
+                placeholder="Nama lengkap kepala sekolah"
                 className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm focus:border-[#6D546E] focus:outline-none"
               />
             </div>
@@ -218,6 +253,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }
                 type="text"
                 value={form.operatorName}
                 onChange={(e) => setForm({ ...form, operatorName: e.target.value })}
+                placeholder="Nama operator atau guru"
                 className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm focus:border-[#6D546E] focus:outline-none"
               />
             </div>
@@ -463,18 +499,44 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ settings, onNotify }
         </div>
       </AnimatedSection>
 
-      <div className="flex justify-end">
+      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <button
+          type="button"
+          onClick={() => setResetConfirmOpen(true)}
+          className="inline-flex items-center justify-center gap-2 rounded-full border border-red-200 bg-white px-5 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
+        >
+          <RotateCcw className="h-4 w-4" />
+          Reset dari Awal
+        </button>
+
         <motion.button
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
           type="submit"
           disabled={saving || totalWeight !== 100}
-          className="inline-flex items-center gap-2 rounded-full bg-[#6D546E] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#574158] disabled:opacity-45"
+          className="inline-flex items-center justify-center gap-2 rounded-full bg-[#6D546E] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#574158] disabled:opacity-45"
         >
           <Save className="h-4 w-4" />
           {saving ? 'Menyimpan Pengaturan...' : 'Simpan Pengaturan'}
         </motion.button>
       </div>
+
+      <ConfirmModal
+        isOpen={resetConfirmOpen}
+        title="Reset Aplikasi dari Awal?"
+        description="Seluruh data kelas, siswa, absensi, nilai, serta identitas sekolah akan dihapus permanen dan aplikasi akan kembali ke Welcome Screen awal."
+        confirmLabel={resetting ? 'Mereset...' : 'Ya, Reset dari Awal'}
+        onConfirm={async () => {
+          setResetting(true);
+          try {
+            await onResetFromStart();
+            setResetConfirmOpen(false);
+          } finally {
+            setResetting(false);
+          }
+        }}
+        onCancel={() => setResetConfirmOpen(false)}
+      />
     </form>
   );
 };

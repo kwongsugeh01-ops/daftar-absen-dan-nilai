@@ -175,7 +175,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 {settings.operatorName || 'Operator'}
               </p>
               <p className="mt-0.5 truncate text-[11px] text-[#756276]">
-                {settings.schoolName}
+                {settings.schoolName || 'SIAS Sekolah'}
               </p>
             </div>
           </div>
@@ -311,6 +311,12 @@ export const Layout: React.FC<LayoutProps> = ({
               </h1>
               <div className="hidden items-center gap-2 text-xs text-[#756276] sm:flex">
                 <span className="truncate">{settings.schoolName}</span>
+                {settings.schoolLevel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">Jenjang {settings.schoolLevel}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span className="whitespace-nowrap">TA {settings.activeAcademicYear}</span>
                 <span aria-hidden="true">·</span>

@@ -1,5 +1,7 @@
 export type Gender = 'Laki-laki' | 'Perempuan';
 
+export type SchoolLevel = 'PAUD' | 'SD' | 'SMP' | 'SMA';
+
 export type AttendanceStatus = 'Hadir' | 'Izin' | 'Sakit' | 'Alpa';
 
 export type SemesterType = 'Ganjil' | 'Genap';
@@ -83,6 +85,7 @@ export interface PredicateRule {
 export interface AppSettings {
   id: string; // 'main'
   schoolName: string;
+  schoolLevel?: SchoolLevel;
   schoolAddress: string;
   schoolLogo: string; // base64 DataURL or empty
   principalName: string;
@@ -92,6 +95,7 @@ export interface AppSettings {
   subjects: string[];
   weights: GradeWeights;
   predicateRules: PredicateRule[];
+  onboardingCompleted?: boolean;
 }
 
 export interface BackupPayload {
