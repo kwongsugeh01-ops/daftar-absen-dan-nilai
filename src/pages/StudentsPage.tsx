@@ -13,7 +13,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { db } from '../db/database';
+import {
+  bulkAddStudentsRecord,
+  deleteStudentRecord,
+  saveStudentRecord,
+} from '../db/database';
 import type {
   AppSettings,
   AttendanceRecord,
@@ -219,14 +223,16 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
       };
 
       if (editingStudent?.id) {
-        await db.students.update(editingStudent.id, payload);
-        if (editingStudent.classId !== classId) {
-          await db.attendance.where('studentId').equals(editingStudent.id).modify({ classId });
-          await db.grades.where('studentId').equals(editingStudent.id).modify({ classId });
-        }
+        await saveStudentRecord(
+          {
+            ...payload,
+            id: editingStudent.id,
+          },
+          editingStudent.classId
+        );
         onNotify('success', `Data siswa ${fullName} berhasil diperbarui.`);
       } else {
-        await db.students.add({
+        await saveStudentRecord({
           ...payload,
           createdAt: new Date().toISOString(),
         });
@@ -245,15 +251,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   const handleConfirmDelete = async () => {
     if (!deleteTarget?.id) return;
     try {
-      const sid = deleteTarget.id;
-      await db.transaction('rw', [db.students, db.attendance, db.grades], async () => {
-        await db.attendance.where('studentId').equals(sid).delete();
-        await db.grades.where('studentId').equals(sid).delete();
-        await db.students.delete(sid);
-      });
+      await deleteStudentRecord(deleteTarget.id);
       onNotify('success', `Data siswa ${deleteTarget.fullName} beserta riwayatnya berhasil dihapus.`);
-    } catch {
-      onNotify('error', 'Gagal menghapus data siswa.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menghapus data siswa.'
+      );
     } finally {
       setDeleteTarget(null);
     }
@@ -286,12 +290,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
     setImporting(true);
     try {
       const now = new Date().toISOString();
-      await db.students.bulkAdd(
+      await bulkAddStudentsRecord(
         importPreview.validRows.map((row) => ({ ...row, createdAt: now }))
       );
       onNotify(
         'success',
-        `Berhasil mengimpor ${importPreview.validRows.length} data siswa ke database lokal.`
+        `Berhasil mengimpor ${importPreview.validRows.length} data siswa.`
       );
       setImportPreview(null);
       setImportOpen(false);

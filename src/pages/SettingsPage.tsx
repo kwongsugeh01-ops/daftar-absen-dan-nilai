@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { ImagePlus, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
-import { db } from '../db/database';
+import { db, saveSettingsAndRecalculate } from '../db/database';
 import type {
   AppSettings,
+  GradeRecord,
   GradeWeights,
   PredicateRule,
   SchoolLevel,
@@ -135,34 +136,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         onboardingCompleted: true,
       };
 
-      await db.transaction('rw', [db.settings, db.grades], async () => {
-        await db.settings.put(cleaned);
-        if (recalculateExisting) {
-          const allGrades = await db.grades.toArray();
-          if (allGrades.length > 0) {
-            const updated = allGrades.map((g) => {
-              const finalScore = calculateFinalScore(
-                {
-                  tugas: g.tugas,
-                  harian: g.harian,
-                  praktik: g.praktik,
-                  uts: g.uts,
-                  uas: g.uas,
-                },
-                cleaned.weights
-              );
-              const predicate = getPredicate(finalScore, cleaned.predicateRules).grade;
-              return {
-                ...g,
-                finalScore,
-                predicate,
-                updatedAt: new Date().toISOString(),
-              };
-            });
-            await db.grades.bulkPut(updated);
-          }
+      let recalculatedGrades: GradeRecord[] = [];
+      if (recalculateExisting) {
+        const allGrades = await db.grades.toArray();
+        if (allGrades.length > 0) {
+          recalculatedGrades = allGrades.map((g) => {
+            const finalScore = calculateFinalScore(
+              {
+                tugas: g.tugas,
+                harian: g.harian,
+                praktik: g.praktik,
+                uts: g.uts,
+                uas: g.uas,
+              },
+              cleaned.weights
+            );
+            const predicate = getPredicate(finalScore, cleaned.predicateRules).grade;
+            return {
+              ...g,
+              finalScore,
+              predicate,
+              updatedAt: new Date().toISOString(),
+            };
+          });
         }
-      });
+      }
+
+      await saveSettingsAndRecalculate(cleaned, recalculatedGrades);
 
       onNotify('success', 'Pengaturan aplikasi berhasil disimpan.');
     } catch (err) {

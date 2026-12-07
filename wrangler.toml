@@ -1,3 +1,16 @@
 name = "sias-akademik-siswa"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "dist"
+
+# Mode 1 (Direkomendasikan jika memakai Secret):
+# Gunakan Secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, dan CLOUDFLARE_API_TOKEN
+# di AI Studio Secrets atau Cloudflare Pages -> Settings -> Environment Variables (Secret).
+#
+# Mode 2 (Opsional - D1 Native Binding di Cloudflare Pages):
+# Jika ingin memakai binding langsung tanpa token API, hilangkan tanda # di bawah ini
+# dan ganti database_id dengan ID database D1 Anda (atau atur binding 'DB' via Dashboard Cloudflare Pages).
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "sias-academic-db"
+# database_id = "YOUR_D1_DATABASE_ID"
+# migrations_dir = "migrations"

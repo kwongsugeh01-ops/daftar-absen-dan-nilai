@@ -16,6 +16,7 @@ import {
   db,
   restoreFullBackup,
 } from '../db/database';
+import { getD1ConnectionMode, getStorageMode } from '../db/d1Client';
 import type {
   AppSettings,
   AttendanceRecord,
@@ -69,6 +70,9 @@ export const BackupPage: React.FC<BackupPageProps> = ({
   const [wipeConfirmText, setWipeConfirmText] = useState('');
   const [wipeIncludeSettings, setWipeIncludeSettings] = useState(false);
   const [wiping, setWiping] = useState(false);
+
+  const storageMode = getStorageMode();
+  const d1ConnectionMode = getD1ConnectionMode();
 
   const buildPayload = async (): Promise<BackupPayload> => {
     const [allClasses, allStudents, allAttendance, allGrades, currentSettings] =
@@ -208,11 +212,16 @@ export const BackupPage: React.FC<BackupPageProps> = ({
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-[#423243]">
-                Status Penyimpanan Lokal (IndexedDB)
+                {storageMode === 'd1'
+                  ? d1ConnectionMode === 'secret-api'
+                    ? 'Status Penyimpanan: Cloudflare D1 (Secret API) + Cache Lokal (IndexedDB)'
+                    : 'Status Penyimpanan: Cloudflare D1 (Binding) + Cache Lokal (IndexedDB)'
+                  : 'Status Penyimpanan Lokal (IndexedDB)'}
               </h2>
               <p className="mt-0.5 text-xs text-[#6A576B]">
-                Seluruh data tersimpan permanen di perangkat ini dan tetap tersedia secara offline.
-                Lakukan backup berkala sebelum membersihkan cache browser.
+                {storageMode === 'd1'
+                  ? 'Database terhubung aman ke Cloudflare D1 dan disinkronkan otomatis ke IndexedDB lokal browser. Tetap lakukan backup berkala untuk keamanan arsip sekolah.'
+                  : 'Seluruh data tersimpan permanen di perangkat ini dan tetap tersedia secara offline. Untuk menghubungkan Cloudflare D1, atur Secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, dan CLOUDFLARE_API_TOKEN (atau binding DB di Cloudflare Pages).'}
               </p>
             </div>
           </div>

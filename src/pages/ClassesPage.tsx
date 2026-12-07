@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Edit2, Eye, Plus, Search, Trash2, Users, X } from 'lucide-react';
-import { db } from '../db/database';
+import { deleteClassRecord, saveClassRecord } from '../db/database';
 import type { AppSettings, SchoolClass, Student } from '../types/academic';
 import { formatAcademicYearOptions } from '../utils/calculations';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -122,14 +122,15 @@ export const ClassesPage: React.FC<ClassesPageProps> = ({
     setSaving(true);
     try {
       if (editingClass?.id) {
-        await db.classes.update(editingClass.id, {
+        await saveClassRecord({
+          id: editingClass.id,
           name: cleanName,
           homeroomTeacher: cleanTeacher,
           academicYear: cleanYear,
         });
         onNotify('success', `Data kelas ${cleanName} berhasil diperbarui.`);
       } else {
-        await db.classes.add({
+        await saveClassRecord({
           name: cleanName,
           homeroomTeacher: cleanTeacher,
           academicYear: cleanYear,
@@ -159,10 +160,13 @@ export const ClassesPage: React.FC<ClassesPageProps> = ({
       return;
     }
     try {
-      await db.classes.delete(deleteTarget.id);
+      await deleteClassRecord(deleteTarget.id);
       onNotify('success', `Kelas ${deleteTarget.name} berhasil dihapus.`);
-    } catch {
-      onNotify('error', 'Gagal menghapus kelas dari database lokal.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menghapus kelas dari database.'
+      );
     } finally {
       setDeleteTarget(null);
     }

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { CalendarCheck, CheckCheck, Edit3, RotateCcw, Save, Users } from 'lucide-react';
-import { db } from '../db/database';
+import { resetAttendanceBatch, saveAttendanceBatch } from '../db/database';
 import type {
   AttendanceRecord,
   AttendanceStatus,
@@ -141,26 +141,18 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
     setSaving(true);
     try {
       const now = new Date().toISOString();
-      await db.transaction('rw', db.attendance, async () => {
-        await db.attendance
-          .where('date')
-          .equals(selectedDate)
-          .and((rec) => rec.classId === classIdNum)
-          .delete();
+      const newRecords: AttendanceRecord[] = classStudents
+        .filter((s): s is Student & { id: number } => s.id !== undefined)
+        .map((s) => ({
+          date: selectedDate,
+          classId: classIdNum,
+          studentId: s.id,
+          status: drafts[s.id]?.status ?? 'Hadir',
+          notes: (drafts[s.id]?.notes ?? '').trim(),
+          updatedAt: now,
+        }));
 
-        const newRecords: AttendanceRecord[] = classStudents
-          .filter((s): s is Student & { id: number } => s.id !== undefined)
-          .map((s) => ({
-            date: selectedDate,
-            classId: classIdNum,
-            studentId: s.id,
-            status: drafts[s.id]?.status ?? 'Hadir',
-            notes: (drafts[s.id]?.notes ?? '').trim(),
-            updatedAt: now,
-          }));
-
-        await db.attendance.bulkAdd(newRecords);
-      });
+      await saveAttendanceBatch(selectedDate, classIdNum, newRecords);
 
       setIsEditingSaved(false);
       onNotify(
@@ -170,7 +162,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Gagal menyimpan absensi ke database lokal.'
+        err instanceof Error ? err.message : 'Gagal menyimpan absensi ke database.'
       );
     } finally {
       setSaving(false);
@@ -180,11 +172,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
   const handleResetAttendance = async () => {
     if (!classIdNum || !selectedDate) return;
     try {
-      await db.attendance
-        .where('date')
-        .equals(selectedDate)
-        .and((rec) => rec.classId === classIdNum)
-        .delete();
+      await resetAttendanceBatch(selectedDate, classIdNum);
 
       const resetDrafts: Record<number, DraftEntry> = {};
       for (const s of classStudents) {
@@ -195,8 +183,11 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
       setDrafts(resetDrafts);
       setIsEditingSaved(true);
       onNotify('success', `Absensi tanggal ${formatDateID(selectedDate)} berhasil direset.`);
-    } catch {
-      onNotify('error', 'Gagal mereset data absensi.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal mereset data absensi.'
+      );
     } finally {
       setResetConfirmOpen(false);
     }

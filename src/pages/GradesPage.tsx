@@ -12,7 +12,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { db } from '../db/database';
+import {
+  deleteGradeRecord,
+  saveGradeRecord,
+  saveGradesBulkRecord,
+} from '../db/database';
 import type {
   AppSettings,
   GradeRecord,
@@ -309,10 +313,10 @@ export const GradesPage: React.FC<GradesPageProps> = ({
         updatedAt: new Date().toISOString(),
       };
       if (editingGrade?.id) {
-        await db.grades.update(editingGrade.id, payload);
+        await saveGradeRecord({ ...payload, id: editingGrade.id });
         onNotify('success', 'Nilai siswa berhasil diperbarui.');
       } else {
-        await db.grades.add(payload);
+        await saveGradeRecord(payload);
         onNotify('success', 'Nilai siswa berhasil ditambahkan.');
       }
       setModalOpen(false);
@@ -393,7 +397,7 @@ export const GradesPage: React.FC<GradesPageProps> = ({
 
     setSavingBulk(true);
     try {
-      await db.grades.bulkPut(toSave);
+      await saveGradesBulkRecord(toSave);
       onNotify(
         'success',
         `Berhasil menyimpan ${toSave.length} nilai mata pelajaran ${bulkSubject}.`
@@ -411,10 +415,13 @@ export const GradesPage: React.FC<GradesPageProps> = ({
   const handleConfirmDelete = async () => {
     if (!deleteTarget?.id) return;
     try {
-      await db.grades.delete(deleteTarget.id);
+      await deleteGradeRecord(deleteTarget.id);
       onNotify('success', 'Data nilai berhasil dihapus.');
-    } catch {
-      onNotify('error', 'Gagal menghapus data nilai.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menghapus data nilai.'
+      );
     } finally {
       setDeleteTarget(null);
     }

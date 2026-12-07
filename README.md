@@ -7,8 +7,9 @@
 [![Dexie.js](https://img.shields.io/badge/IndexedDB-Dexie_4.4.7-7B3FE4?style=flat-square)](https://dexie.org/)
 [![PWA](https://img.shields.io/badge/PWA-Offline_Ready-6D546E?style=flat-square)](https://vite-plugin-pwa.netlify.app/)
 [![Cloudflare Pages](https://img.shields.io/badge/Cloudflare_Pages-Ready-F38020?style=flat-square&logo=cloudflarepages&logoColor=white)](https://pages.cloudflare.com/)
+[![Cloudflare D1](https://img.shields.io/badge/Cloudflare_D1-SQLite_Edge-F38020?style=flat-square&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/d1/)
 
-> **SIAS (Sistem Informasi Akademik Siswa)** adalah aplikasi web manajemen akademik sekolah berbasis **Local-First & Offline-First Progressive Web App (PWA)** untuk mengelola data kelas, biodata siswa, absensi harian, rekapitulasi kehadiran, penilaian akademik berbobot, hingga pencetakan rapor resmi (PDF) secara mandiri di perangkat pengguna tanpa ketergantungan server, cloud, maupun koneksi internet.
+> **SIAS (Sistem Informasi Akademik Siswa)** adalah aplikasi web manajemen akademik sekolah berbasis **Hybrid Local-First & Cloudflare D1** (Progressive Web App) untuk mengelola data kelas, biodata siswa, absensi harian, rekapitulasi kehadiran, penilaian akademik berbobot, hingga pencetakan rapor resmi (PDF). Aplikasi berjalan mulus secara **offline di IndexedDB lokal**, dan otomatis terhubung ke **Cloudflare D1 (SQLite Edge)** melalui Cloudflare Pages Functions (`/functions/api/*`) saat di-deploy dengan binding `DB`.
 
 ---
 
@@ -59,29 +60,36 @@ Aplikasi terdiri atas **9 modul terintegrasi** yang dapat diakses langsung melal
 
 ## 3. Arsitektur & Tech Stack
 
-### Diagram Arsitektur Sistem
+### Diagram Arsitektur Sistem (Dual-Mode: Cloudflare D1 + IndexedDB)
 
 ```mermaid
 flowchart TB
-    subgraph Browser["Lingkungan Browser Pengguna (100% Client-Side / Offline-First)"]
+    subgraph Browser["Lingkungan Browser Pengguna (Offline-First PWA)"]
         UI["Lapisan Presentasi\nReact 19 + Tailwind CSS v4 + Motion + Recharts"]
-        Logic["Lapisan Logika Bisnis & Utilitas\nCalculations + Exporters (SheetJS & jsPDF)"]
+        Logic["Lapisan Logika & Repository Terpadu\ndatabase.ts + calculations.ts + exporters.ts"]
         Reactivity["Reaktivitas Data\nDexie liveQuery Observable Subscriptions"]
 
-        subgraph Storage["Lapisan Penyimpanan Lokal Permanen"]
-            IDB[("IndexedDB: SIAS_Academic_DB\nclasses, students, attendance, grades, settings")]
+        subgraph LocalStorageLayer["Lapisan Penyimpanan Lokal"]
+            IDB[("IndexedDB: SIAS_Academic_DB\nCache Lokal & Offline Fallback")]
             LS[("LocalStorage\nsias_active_page, sias_sidebar_collapsed")]
         end
 
         subgraph PWA["Lapisan Offline & Caching"]
-            SW["Service Worker (Workbox)\nPrecache App Shell & Runtime Font Cache"]
+            SW["Service Worker (Workbox)\nPrecache App Shell (Bypass /api/*)"]
         end
     end
 
-    User(("Guru / Operator")) <-->|"Interaksi UI & Cetak Laporan"| UI
-    UI <-->|"Filter, Kalkulasi Bobot, Import/Export"| Logic
+    subgraph Cloudflare["Cloudflare Pages Edge (Opsional saat Binding D1 Aktif)"]
+        Functions["Cloudflare Pages Functions\n/functions/api/* (REST Parameterized API)"]
+        D1[("Cloudflare D1 (SQLite)\nsias-academic-db (Binding: DB)")]
+    end
+
+    User(("Guru / Operator")) <-->|"Interaksi UI & Cetak PDF"| UI
+    UI <-->|"Mutasi & Query Terpadu"| Logic
     UI <-->|"State & Navigasi"| LS
-    Logic -->|"Transaksi CRUD Atomik"| IDB
+    Logic -->|"Jika /api/health bound=true"| Functions
+    Functions <-->|"Prepared Statements SQLite"| D1
+    Logic -->|"Simpan / Sinkronisasi Cache Lokal"| IDB
     IDB -->|"Emit Perubahan Real-time"| Reactivity
     Reactivity -->|"Perbarui State React"| UI
     SW -->|"Melayani Aset Secara Offline"| UI
@@ -115,9 +123,27 @@ flowchart TB
 ├── package.json                    # Daftar dependensi dan skrip npm
 ├── tsconfig.json                   # Konfigurasi TypeScript
 ├── vite.config.ts                  # Konfigurasi Vite, Tailwind, dan VitePWA (Workbox)
-├── wrangler.toml                   # Konfigurasi output build Cloudflare Pages (dist)
+├── wrangler.toml                   # Konfigurasi output build Cloudflare Pages & binding D1 (DB)
+├── migrations/
+│   └── 0001_initial.sql            # Skema migrasi SQLite Cloudflare D1 (tabel, FK, indeks)
+├── functions/                      # Cloudflare Pages Functions (API Edge untuk D1)
+│   ├── _lib/d1Helpers.ts           # Helper respons JSON, validasi ID, & inisialisasi tabel D1
+│   └── api/
+│       ├── health.ts               # GET /api/health (deteksi binding DB)
+│       ├── bootstrap.ts            # GET /api/bootstrap (sinkronisasi awal seluruh tabel)
+│       ├── settings.ts             # GET, PUT /api/settings (+ hitung ulang nilai)
+│       ├── classes.ts              # GET, POST /api/classes
+│       ├── classes/[id].ts         # PUT, DELETE /api/classes/:id
+│       ├── students.ts             # GET, POST /api/students
+│       ├── students/[id].ts        # PUT (cascade classId), DELETE /api/students/:id
+│       ├── students/bulk.ts        # POST /api/students/bulk (import massal)
+│       ├── attendance.ts           # GET, PUT, DELETE /api/attendance
+│       ├── grades.ts               # GET, POST /api/grades
+│       ├── grades/[id].ts          # PUT, DELETE /api/grades/:id
+│       ├── grades/bulk.ts          # POST /api/grades/bulk (upsert spreadsheet)
+│       └── backup.ts               # POST (restore full backup), DELETE (reset/wipe)
 ├── public/                         # Aset statis, ikon PWA & aturan Cloudflare Pages
-│   ├── _headers                    # Aturan HTTP Cache-Control & MIME type PWA di Cloudflare Pages
+│   ├── _headers                    # Aturan HTTP Cache-Control (termasuk /api/* no-store)
 │   ├── _redirects                  # Fallback routing SPA (/* /index.html 200) di Cloudflare Pages
 │   ├── icon.svg
 │   ├── apple-touch-icon.png
@@ -126,17 +152,20 @@ flowchart TB
 │   └── pwa-maskable-512x512.png
 └── src/
     ├── main.tsx                    # Bootstrap React DOM & registrasi Service Worker PWA
-    ├── App.tsx                     # Root controller, langganan Dexie liveQuery, & router halaman
+    ├── App.tsx                     # Root controller, initDatabaseAndSync, & langganan liveQuery
     ├── index.css                   # Konfigurasi Tailwind v4, font, variabel tema, & @media print
     ├── types/
-    │   └── academic.ts             # Definisi interface TypeScript (Entitas DB, Settings, Payload)
+    │   ├── academic.ts             # Definisi interface TypeScript (Entitas DB, Settings, Payload)
+    │   └── cloudflare-d1.d.ts      # Definisi tipe TypeScript Cloudflare D1 & PagesFunction
     ├── db/
-    │   └── database.ts             # Inisialisasi Dexie SIAS_Academic_DB, default settings, & transaksi
+    │   ├── d1Client.ts             # Klien HTTP REST untuk /api/* & detektor status D1
+    │   └── database.ts             # Repository terpadu (Cloudflare D1 + IndexedDB Dexie sync)
     ├── utils/
     │   ├── calculations.ts         # Rumus nilai akhir, predikat, format tanggal ID, & batas periode
     │   ├── exporters.ts            # Engine Import/Export Excel, CSV, JSON, dan Generator PDF
     │   └── preferences.ts          # Persistensi preferensi UI di LocalStorage
     ├── components/
+    │   ├── WelcomeScreen.tsx       # Layar selamat datang pertama kali (Nama, Jenjang, Alamat)
     │   ├── Layout.tsx              # Kerangka aplikasi (Sidebar Mauve dengan efek glide, Header, Quick Search)
     │   ├── MotionPrimitives.tsx    # Komponen animasi (AnimatedModal, AnimatedSection, CircularProgressRing)
     │   ├── ConfirmModal.tsx        # Modal konfirmasi reusable untuk aksi destruktif/penting
@@ -159,13 +188,15 @@ flowchart TB
 
 ## 5. Cara Kerja Sistem
 
-### A. Siklus Inisialisasi & Reaktivitas Data (*Real-Time Local Sync*)
-1. Saat aplikasi pertama kali dimuat melalui `src/main.tsx`, *Service Worker* PWA langsung didaftarkan (`registerSW({ immediate: true })`) untuk menyiapkan *cache offline*.
-2. Komponen root `App.tsx` memanggil fungsi `ensureAppSettings()` yang:
-   - Meminta izin penyimpanan persisten ke browser melalui `navigator.storage.persist()` agar sistem operasi/browser tidak menghapus IndexedDB secara otomatis saat penyimpanan menipis.
-   - Memeriksa keberadaan rekaman pengaturan dengan kunci `'main'` di tabel `settings`. Jika belum ada, sistem menyisipkan `DEFAULT_SETTINGS`.
-3. `App.tsx` mendaftarkan 5 *observable subscription* menggunakan `dexie` `liveQuery()` pada tabel `classes`, `students`, `attendance`, `grades`, dan `settings`.
-4. Setiap perubahan data pada halaman mana pun (misalnya menambah siswa, menyimpan absensi, atau mengedit bobot nilai) langsung menulis ke **IndexedDB**. `liveQuery` secara otomatis mendeteksi mutasi tersebut dan memperbarui state di React secara instan ke seluruh komponen (termasuk KPI pada Dashboard dan kartu profil) tanpa perlu *reload* halaman.
+### A. Siklus Inisialisasi & Sinkronisasi Dual-Engine (*D1 + IndexedDB*)
+1. Saat aplikasi pertama kali dimuat melalui `src/main.tsx`, *Service Worker* PWA langsung didaftarkan (`registerSW({ immediate: true })`) untuk menyiapkan *cache offline* (rute `/api/*` dikecualikan agar tidak pernah di-*intercept* menjadi halaman HTML).
+2. Komponen root `App.tsx` memanggil fungsi `initDatabaseAndSync()` yang:
+   - Meminta izin penyimpanan persisten ke browser melalui `navigator.storage.persist()`.
+   - Memanggil `checkD1Status()` ke `/api/health` untuk memeriksa apakah respons ber-header `application/json` dan `{ ok: true, bound: true }`.
+   - **Mode Cloudflare D1**: Jika `bound === true`, sistem mengunduh seluruh tabel awal dari `/api/bootstrap` dan menyinkronkannya ke cache **IndexedDB** lokal. Seluruh operasi tulis berikutnya dikirimkan ke D1 terlebih dahulu lalu memperbarui IndexedDB.
+   - **Mode Offline / Browser Lokal**: Jika berjalan tanpa Cloudflare D1 (lokal / pratinjau / offline), aplikasi beralih otomatis ke `ensureAppSettings()` pada **IndexedDB** tanpa error apa pun.
+   - Apabila belum ada konfigurasi sekolah (`onboardingCompleted: false`), aplikasi menampilkan **Welcome Screen** kosong untuk mengisi Nama Sekolah, Jenjang (`PAUD`, `SD`, `SMP`, `SMA`), dan Alamat.
+3. `App.tsx` mendaftarkan 5 *observable subscription* menggunakan `dexie` `liveQuery()` pada tabel `classes`, `students`, `attendance`, `grades`, dan `settings`, sehingga setiap perubahan data langsung memperbarui UI secara *real-time*.
 
 ### B. Formula Perhitungan Nilai Akhir & Predikat Otomatis
 Nilai akhir setiap siswa pada suatu mata pelajaran dihitung secara dinamis menggunakan fungsi `calculateFinalScore()` pada `src/utils/calculations.ts`:
@@ -507,16 +538,18 @@ Menyimpan konfigurasi tunggal sekolah dengan kunci primer konstan `id = 'main'`.
 | Atribut | Tipe Data | Nilai Default | Deskripsi |
 | :--- | :--- | :--- | :--- |
 | `id` | `string` | `'main'` | Primary Key konstan untuk konfigurasi utama. |
-| `schoolName` | `string` | `'SMA Negeri Harapan Bangsa'` | Nama sekolah yang tampil di header & kop PDF/Rapor. |
-| `schoolAddress` | `string` | `'Jl. Pendidikan No. 12, Indonesia'` | Alamat resmi sekolah pada kop laporan PDF. |
+| `schoolName` | `string` | `''` (kosong awal) | Nama sekolah yang diisi di Welcome Screen / Pengaturan. |
+| `schoolLevel` | `'PAUD' \| 'SD' \| 'SMP' \| 'SMA'` | `undefined` | Jenjang pendidikan (menentukan mapel awal otomatis). |
+| `schoolAddress` | `string` | `''` (kosong awal) | Alamat resmi sekolah pada kop laporan PDF. |
 | `schoolLogo` | `string` | `''` | DataURL Base64 gambar logo sekolah (maksimal 256px PNG). |
-| `principalName` | `string` | `'Kepala Sekolah'` | Nama kepala sekolah pada kolom tanda tangan rapor. |
-| `operatorName` | `string` | `'Operator Akademik'` | Nama guru/operator yang tampil di sidebar & sapaan dashboard. |
+| `principalName` | `string` | `''` | Nama kepala sekolah pada kolom tanda tangan rapor. |
+| `operatorName` | `string` | `''` | Nama guru/operator yang tampil di sidebar & sapaan dashboard. |
 | `activeAcademicYear` | `string` | `'2025/2026'` | Tahun ajaran aktif default di seluruh form input. |
 | `activeSemester` | `'Ganjil' \| 'Genap'` | `'Ganjil'` | Semester aktif default pada filter nilai & rapor. |
-| `subjects` | `string[]` | 10 Mapel Standar Nasional | Daftar mata pelajaran yang dapat ditambah/hapus. |
+| `subjects` | `string[]` | Menyesuaikan jenjang | Daftar mata pelajaran yang dapat ditambah/hapus. |
 | `weights` | `GradeWeights` | `{ tugas: 20, harian: 20, praktik: 20, uts: 20, uas: 20 }` | Konfigurasi persentase bobot penilaian (total wajib 100%). |
 | `predicateRules` | `PredicateRule[]` | `A(>=90), B(>=80), C(>=70), D(>=0)` | Daftar batas skor minimum dan label deskriptif tiap predikat. |
+| `onboardingCompleted` | `boolean` | `false` (`0` di D1) | Penanda Welcome Screen sudah dilengkapi atau belum. |
 
 ---
 
@@ -594,29 +627,49 @@ Saat mengekspor seluruh database ke Excel (`SIAS_Data_Lengkap_YYYY-MM-DD.xlsx`),
    ```
    > **Catatan PWA Offline:** Fitur *offline* penuh dari Service Worker bekerja optimal pada hasil `npm run build` / `npm run preview` (atau saat *devOptions* aktif). Setelah dimuat sekali, coba matikan koneksi internet atau aktifkan mode *Offline* pada *DevTools -> Network* untuk menguji ketahanan luring.
 
-### Panduan Deployment ke Cloudflare Pages
+### Panduan Deployment ke Cloudflare Pages & Setup Database Cloudflare D1
 
-Proyek ini telah dikonfigurasi penuh untuk **Cloudflare Pages** menggunakan file:
-- `public/_redirects`: Menangani *SPA fallback routing* (`/* /index.html 200`).
-- `public/_headers`: Mengatur header `Cache-Control` untuk `/sw.js`, `/manifest.webmanifest` (`application/manifest+json`), dan *immutable cache* untuk `/assets/*`.
-- `wrangler.toml`: Mendefinisikan `pages_build_output_dir = "dist"`.
-- `.node-version`: Menetapkan versi Node.js `22` pada *build image* Cloudflare Pages.
+Proyek ini mendukung **2 metode koneksi Cloudflare D1** (serta *fallback* otomatis ke IndexedDB lokal bila belum dikonfigurasi):
+1. **Via Secrets (REST API Cloudflare D1)** — cocok untuk AI Studio Secrets, server Node.js (`server.ts`), maupun Cloudflare Pages tanpa menuliskan ID database di `wrangler.toml`:
+   - `CLOUDFLARE_ACCOUNT_ID` — Account ID Cloudflare Anda
+   - `CLOUDFLARE_D1_DATABASE_ID` — UUID Database D1 (`sias-academic-db`)
+   - `CLOUDFLARE_API_TOKEN` — API Token Cloudflare dengan izin **Account → D1 → Edit**
+2. **Via Native D1 Binding (`DB`)** — mengikat langsung database D1 ke Cloudflare Pages Functions melalui Dashboard Cloudflare Pages atau `wrangler.toml`.
 
-#### Metode 1: Deploy Otomatis via GitHub (Dashboard Cloudflare)
-1. Unggah (*push*) kode proyek ini ke repositori **GitHub** Anda.
-2. Buka **Cloudflare Dashboard** $\rightarrow$ **Workers & Pages** $\rightarrow$ **Create** $\rightarrow$ tab **Pages** $\rightarrow$ **Connect to Git**.
-3. Pilih repositori GitHub SIAS Anda, lalu masukkan pengaturan *Build* berikut:
+File konfigurasi terkait:
+- `migrations/0001_initial.sql`: Skema SQLite relasional untuk D1 (`settings`, `classes`, `students`, `attendance`, `grades`) beserta *Foreign Key* dan indeks.
+- `server.ts` & `src/server/`: Server Express (untuk AI Studio / Node.js) dan adaptor D1 REST API (`d1RestAdapter.ts`).
+- `functions/api/*`: Cloudflare Pages Functions untuk seluruh operasi CRUD, *bulk import*, *spreadsheet nilai*, dan *backup/restore*.
+- `public/_redirects` & `public/_headers`: Aturan *SPA fallback* dan `Cache-Control: no-store` untuk `/api/*`.
+- `.env.example`: Daftar variabel rahasia yang diperlukan (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_D1_DATABASE_ID`, `CLOUDFLARE_API_TOKEN`).
+
+#### Langkah Setup Database Cloudflare D1 Menggunakan Secret
+
+1. **Buat database D1 di Cloudflare Dashboard** (atau via CLI `npm run d1:create`), lalu salin **Database ID** dan **Account ID** Anda.
+2. **Buat API Token di Cloudflare Dashboard**:
+   - Buka **My Profile** → **API Tokens** → **Create Token** → **Create Custom Token**.
+   - Pada bagian **Permissions**, pilih **Account** | **D1** | **Edit**.
+   - Simpan dan salin API Token tersebut.
+3. **Masukkan 3 Secret di AI Studio / Cloudflare Pages / `.env` lokal**:
+   - `CLOUDFLARE_ACCOUNT_ID`
+   - `CLOUDFLARE_D1_DATABASE_ID`
+   - `CLOUDFLARE_API_TOKEN`
+   *(Catatan: Tabel database akan diinisialisasi otomatis pada akses pertama, atau Anda juga dapat menjalankan `migrations/0001_initial.sql` di Console D1 / `npm run d1:migrate:remote`.)*
+
+#### Metode 1: Deploy via GitHub (Dashboard Cloudflare Pages)
+1. Push kode ke **GitHub**, lalu buka **Cloudflare Dashboard** $\rightarrow$ **Workers & Pages** $\rightarrow$ **Create** $\rightarrow$ **Pages** $\rightarrow$ **Connect to Git**.
+2. Pengaturan Build:
    - **Framework preset**: `Vite` (atau `None`)
    - **Build command**: `npm run build`
    - **Build output directory**: `dist`
-4. Klik **Save and Deploy**. Cloudflare Pages akan membaca `.node-version` (`22`), mem-build aset PWA beserta `_headers` dan `_redirects` ke folder `dist`, lalu mempublikasikan aplikasi Anda.
+3. Buka **Settings** $\rightarrow$ **Environment variables** untuk menambahkan 3 Secret di atas (pilih *Encrypt*), **atau** buka **Settings** $\rightarrow$ **Bindings** untuk menambahkan D1 binding bernama `DB`.
+4. Klik **Save and Deploy**.
 
 #### Metode 2: Deploy Langsung via Wrangler CLI
-Anda juga dapat men-deploy langsung dari terminal lokal menggunakan skrip yang sudah disiapkan:
 ```bash
 npm run pages:deploy
 ```
-*(Perintah di atas menjalankan `vite build` lalu mengunggah folder `dist` ke Cloudflare Pages menggunakan `npx wrangler pages deploy dist --project-name=sias-akademik-siswa`.)*
+*(Menjalankan `vite build` lalu men-deploy `dist` beserta folder `functions/` ke Cloudflare Pages.)*
 
 ---
 

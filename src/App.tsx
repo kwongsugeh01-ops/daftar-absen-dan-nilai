@@ -4,7 +4,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   DEFAULT_SETTINGS,
   db,
-  ensureAppSettings,
+  initDatabaseAndSync,
   resetEverythingIncludingSettings,
 } from './db/database';
 import type {
@@ -61,7 +61,7 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
-    ensureAppSettings()
+    initDatabaseAndSync()
       .then((initialSettings) => {
         if (mounted) {
           setSettings(initialSettings);
@@ -124,7 +124,7 @@ export default function App() {
   if (!ready) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FAF8F5] text-sm text-[#756276]">
-        Memuat database lokal SIAS...
+        Memuat database SIAS...
       </div>
     );
   }
