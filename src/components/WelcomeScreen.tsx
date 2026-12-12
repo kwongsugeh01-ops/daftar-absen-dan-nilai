@@ -130,9 +130,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     if (publicInfo.adminUsername?.trim()) {
       setLoginUsername(publicInfo.adminUsername.trim());
       setSignupUsername(publicInfo.adminUsername.trim());
+    } else if (!publicInfo.onboardingCompleted) {
+      setLoginUsername('admin');
+      setSignupUsername('admin');
     }
     if (publicInfo.onboardingCompleted && publicInfo.adminConfigured) {
       setAuthChoice('login');
+    } else if (!publicInfo.onboardingCompleted) {
+      setAuthChoice('signup');
     }
   }, [publicInfo.adminUsername, publicInfo.onboardingCompleted, publicInfo.adminConfigured]);
 
@@ -283,6 +288,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         );
       }
     } catch (err) {
+      await onRefreshPublicInfo().catch(() => {});
       const msg =
         err instanceof Error ? err.message : 'Gagal menyelesaikan pendaftaran sekolah.';
       setError(msg);
