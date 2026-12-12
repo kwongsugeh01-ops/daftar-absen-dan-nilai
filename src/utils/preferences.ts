@@ -1,9 +1,8 @@
-import type { NavigationPage, ParentAuthSession } from '../types/academic';
+import type { NavigationPage } from '../types/academic';
 
 const KEYS = {
   ACTIVE_PAGE: 'sias_active_page',
   SIDEBAR_COLLAPSED: 'sias_sidebar_collapsed',
-  PARENT_SESSION: 'sias_parent_session',
 };
 
 const VALID_PAGES: NavigationPage[] = [
@@ -53,41 +52,10 @@ export function saveSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
-export function getParentAuthSession(): ParentAuthSession | null {
-  try {
-    const raw = sessionStorage.getItem(KEYS.PARENT_SESSION);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ParentAuthSession;
-    if (parsed && typeof parsed.studentId === 'number' && typeof parsed.nis === 'string') {
-      return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-export function saveParentAuthSession(session: ParentAuthSession): void {
-  try {
-    sessionStorage.setItem(KEYS.PARENT_SESSION, JSON.stringify(session));
-  } catch {
-    // ignore
-  }
-}
-
-export function clearParentAuthSession(): void {
-  try {
-    sessionStorage.removeItem(KEYS.PARENT_SESSION);
-  } catch {
-    // ignore
-  }
-}
-
 export function clearPreferences(): void {
   try {
     localStorage.removeItem(KEYS.ACTIVE_PAGE);
     localStorage.removeItem(KEYS.SIDEBAR_COLLAPSED);
-    sessionStorage.removeItem(KEYS.PARENT_SESSION);
   } catch {
     // ignore
   }

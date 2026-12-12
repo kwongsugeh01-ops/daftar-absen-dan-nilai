@@ -83,6 +83,27 @@ export interface ParentAuthSession {
   loggedInAt: string;
 }
 
+export interface AdminAuthSession {
+  username: string;
+  role: 'admin';
+  loggedInAt: string;
+}
+
+export interface PublicSchoolInfo {
+  schoolName: string;
+  schoolLevel?: SchoolLevel;
+  schoolAddress: string;
+  schoolLogo: string;
+  activeAcademicYear: string;
+  activeSemester: SemesterType;
+  onboardingCompleted: boolean;
+  parentPortalEnabled: boolean;
+  autoSyncParentLeave: boolean;
+  hasParentAccessCode: boolean;
+  adminConfigured: boolean;
+  adminUsername: string;
+}
+
 export interface GradeRecord {
   id?: number;
   studentId: number;
@@ -131,6 +152,9 @@ export interface AppSettings {
   parentPortalEnabled?: boolean;
   autoSyncParentLeave?: boolean;
   parentAccessCode?: string;
+  adminUsername?: string;
+  adminConfigured?: boolean;
+  adminPasswordHash?: string;
 }
 
 export interface BackupPayload {

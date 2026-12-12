@@ -1,4 +1,5 @@
 import type {
+  AdminAuthSession,
   AppSettings,
   AttendanceRecord,
   AttendanceStatus,
@@ -7,7 +8,9 @@ import type {
   ParentAuthSession,
   ParentLeaveApprovalStatus,
   ParentLeaveRequest,
+  PublicSchoolInfo,
   SchoolClass,
+  SchoolLevel,
   Student,
 } from '../types/academic';
 
@@ -16,6 +19,26 @@ export type D1ConnectionMode = 'binding' | 'secret-api' | 'none';
 
 let currentStorageMode: StorageMode = 'indexeddb';
 let currentD1ConnectionMode: D1ConnectionMode = 'none';
+
+// Session tokens held strictly in JS memory (never localStorage or sessionStorage)
+let adminBearerToken: string | null = null;
+let parentBearerToken: string | null = null;
+
+export function setAdminBearerToken(token: string | null): void {
+  adminBearerToken = token;
+}
+
+export function getAdminBearerToken(): string | null {
+  return adminBearerToken;
+}
+
+export function setParentBearerToken(token: string | null): void {
+  parentBearerToken = token;
+}
+
+export function getParentBearerToken(): string | null {
+  return parentBearerToken;
+}
 
 export function getStorageMode(): StorageMode {
   return currentStorageMode;
@@ -44,6 +67,14 @@ interface BootstrapResponse {
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
   parentLeaves?: ParentLeaveRequest[];
+}
+
+export interface ParentPortalPayload {
+  session?: ParentAuthSession;
+  student: Student;
+  schoolClass: SchoolClass | null;
+  attendance: AttendanceRecord[];
+  parentLeaves: ParentLeaveRequest[];
 }
 
 export async function checkD1Status(): Promise<boolean> {
@@ -86,12 +117,22 @@ export async function checkD1Status(): Promise<boolean> {
   }
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function apiJson<T>(
+  url: string,
+  init?: RequestInit,
+  tokenOverride?: string | null
+): Promise<T> {
+  const token = tokenOverride !== undefined ? tokenOverride : adminBearerToken;
+  const authHeaders: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+
   const res = await fetch(url, {
     ...init,
     cache: 'no-store',
     headers: {
       'Content-Type': 'application/json',
+      ...authHeaders,
       ...(init?.headers ?? {}),
     },
   });
@@ -106,6 +147,91 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(data?.error || `Permintaan API gagal (HTTP ${res.status}).`);
   }
   return data;
+}
+
+export async function fetchPublicSchoolInfo(): Promise<PublicSchoolInfo> {
+  const res = await apiJson<{ ok: boolean; publicInfo: PublicSchoolInfo }>(
+    '/api/public/school',
+    { method: 'GET' },
+    null
+  );
+  return res.publicInfo;
+}
+
+export async function d1CompleteOnboarding(input: {
+  schoolName: string;
+  schoolLevel: SchoolLevel;
+  schoolAddress: string;
+  subjects: string[];
+}): Promise<AppSettings> {
+  const res = await apiJson<{ ok: boolean; settings: AppSettings }>(
+    '/api/onboarding',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    null
+  );
+  return res.settings;
+}
+
+export async function d1RestoreOnboardingBackup(payload: BackupPayload): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    '/api/onboarding/restore',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    null
+  );
+}
+
+export async function d1ClaimAdmin(
+  username: string,
+  password: string
+): Promise<AdminAuthSession> {
+  const res = await apiJson<{ ok: boolean; token: string; session: AdminAuthSession }>(
+    '/api/admin-auth/claim',
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    },
+    null
+  );
+  adminBearerToken = res.token;
+  return res.session;
+}
+
+export async function d1LoginAdmin(
+  username: string,
+  password: string
+): Promise<AdminAuthSession> {
+  const res = await apiJson<{ ok: boolean; token: string; session: AdminAuthSession }>(
+    '/api/admin-auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    },
+    null
+  );
+  adminBearerToken = res.token;
+  return res.session;
+}
+
+export async function d1ChangeAdminCredentials(
+  currentPassword: string,
+  newUsername: string,
+  newPassword: string
+): Promise<AdminAuthSession> {
+  const res = await apiJson<{ ok: boolean; token: string; session: AdminAuthSession }>(
+    '/api/admin-auth/change-credentials',
+    {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newUsername, newPassword }),
+    }
+  );
+  adminBearerToken = res.token;
+  return res.session;
 }
 
 export async function fetchD1Bootstrap(): Promise<BootstrapResponse> {
@@ -267,15 +393,20 @@ export async function d1SubmitParentLeave(payload: {
   autoSynced: boolean;
   attendanceRecords: AttendanceRecord[];
 }> {
+  const token = adminBearerToken ?? parentBearerToken;
   const res = await apiJson<{
     ok: boolean;
     parentLeave: ParentLeaveRequest | null;
     autoSynced?: boolean;
     attendanceRecords: AttendanceRecord[];
-  }>('/api/parent-leaves', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  }>(
+    '/api/parent-leaves',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    token
+  );
   return {
     parentLeave: res.parentLeave ?? null,
     autoSynced: res.autoSynced ?? res.parentLeave?.approvalStatus === 'auto',
@@ -286,15 +417,47 @@ export async function d1SubmitParentLeave(payload: {
 export async function d1LoginParent(
   nis: string,
   credential: string
-): Promise<ParentAuthSession> {
+): Promise<ParentPortalPayload & { session: ParentAuthSession }> {
   const res = await apiJson<{
     ok: boolean;
     session: ParentAuthSession;
-  }>('/api/parent-auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ nis, credential }),
-  });
-  return res.session;
+    token: string;
+    student: Student;
+    schoolClass: SchoolClass | null;
+    attendance: AttendanceRecord[];
+    parentLeaves: ParentLeaveRequest[];
+  }>(
+    '/api/parent-auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ nis, credential }),
+    },
+    null
+  );
+  parentBearerToken = res.token;
+  return {
+    session: res.session,
+    student: res.student,
+    schoolClass: res.schoolClass,
+    attendance: res.attendance ?? [],
+    parentLeaves: res.parentLeaves ?? [],
+  };
+}
+
+export async function d1FetchParentPortalMe(): Promise<ParentPortalPayload> {
+  const res = await apiJson<{
+    ok: boolean;
+    student: Student;
+    schoolClass: SchoolClass | null;
+    attendance: AttendanceRecord[];
+    parentLeaves: ParentLeaveRequest[];
+  }>('/api/parent-portal/me', { method: 'GET' }, parentBearerToken);
+  return {
+    student: res.student,
+    schoolClass: res.schoolClass,
+    attendance: res.attendance ?? [],
+    parentLeaves: res.parentLeaves ?? [],
+  };
 }
 
 export async function d1UpdateParentLeaveApproval(

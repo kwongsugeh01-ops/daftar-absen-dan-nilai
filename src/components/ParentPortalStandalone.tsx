@@ -14,27 +14,23 @@ import {
   ShieldOff,
   UserCheck,
 } from 'lucide-react';
-import { loginParentStudent } from '../db/database';
+import type { ParentPortalPayload } from '../db/d1Client';
+import { DEFAULT_SETTINGS, loginParentStudent, refreshParentPortalData } from '../db/database';
 import type {
   AppSettings,
-  AttendanceRecord,
   AttendanceStatus,
   ParentAuthSession,
-  ParentLeaveRequest,
-  SchoolClass,
-  Student,
+  PublicSchoolInfo,
 } from '../types/academic';
 import { formatDateID } from '../utils/calculations';
 import { ParentLeaveForm } from './ParentLeaveForm';
 
 interface ParentPortalStandaloneProps {
-  settings: AppSettings;
-  classes: SchoolClass[];
-  students: Student[];
-  attendance: AttendanceRecord[];
-  parentLeaves: ParentLeaveRequest[];
+  publicInfo: PublicSchoolInfo;
   parentSession: ParentAuthSession | null;
-  onLoginSuccess: (session: ParentAuthSession) => void;
+  parentPortalData: ParentPortalPayload | null;
+  onLoginSuccess: (payload: ParentPortalPayload & { session: ParentAuthSession }) => void;
+  onRefreshPortalData: (payload: ParentPortalPayload) => void;
   onLogout: () => void;
   onExitStandalone: () => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
@@ -48,13 +44,11 @@ const ATTENDANCE_BADGE: Record<AttendanceStatus, string> = {
 };
 
 export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
-  settings,
-  classes,
-  students,
-  attendance,
-  parentLeaves,
+  publicInfo,
   parentSession,
+  parentPortalData,
   onLoginSuccess,
+  onRefreshPortalData,
   onLogout,
   onExitStandalone,
   onNotify,
@@ -65,39 +59,48 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  const isPortalEnabled = settings.parentPortalEnabled !== false;
-  const hasGlobalPin = Boolean(settings.parentAccessCode?.trim());
+  const isPortalEnabled = publicInfo.parentPortalEnabled !== false;
+  const hasGlobalPin = Boolean(publicInfo.hasParentAccessCode);
 
-  const classMap = useMemo(() => {
-    const map = new Map<number, SchoolClass>();
-    classes.forEach((c) => {
-      if (c.id !== undefined) map.set(c.id, c);
-    });
-    return map;
-  }, [classes]);
+  const effectiveSettings = useMemo<AppSettings>(
+    () => ({
+      ...DEFAULT_SETTINGS,
+      schoolName: publicInfo.schoolName,
+      schoolLevel: publicInfo.schoolLevel,
+      schoolAddress: publicInfo.schoolAddress,
+      schoolLogo: publicInfo.schoolLogo,
+      activeAcademicYear: publicInfo.activeAcademicYear,
+      activeSemester: publicInfo.activeSemester,
+      onboardingCompleted: publicInfo.onboardingCompleted,
+      parentPortalEnabled: publicInfo.parentPortalEnabled,
+      autoSyncParentLeave: publicInfo.autoSyncParentLeave,
+      parentAccessCode: hasGlobalPin ? 'CONFIGURED' : '',
+    }),
+    [publicInfo, hasGlobalPin]
+  );
 
-  const authenticatedStudent = useMemo(() => {
-    if (!parentSession) return null;
-    return students.find((s) => s.id === parentSession.studentId) ?? null;
-  }, [parentSession, students]);
+  const authenticatedStudent =
+    parentSession && parentPortalData?.student?.id === parentSession.studentId
+      ? parentPortalData.student
+      : null;
+
+  const schoolClass = parentPortalData?.schoolClass ?? null;
 
   const studentAttendanceHistory = useMemo(() => {
-    if (!authenticatedStudent?.id) return [];
-    return attendance
-      .filter((a) => a.studentId === authenticatedStudent.id)
+    if (!authenticatedStudent?.id || !parentPortalData) return [];
+    return parentPortalData.attendance
       .slice()
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, 12);
-  }, [attendance, authenticatedStudent]);
+  }, [parentPortalData, authenticatedStudent]);
 
   const studentLeaveHistory = useMemo(() => {
-    if (!authenticatedStudent?.id) return [];
-    return parentLeaves
-      .filter((l) => l.studentId === authenticatedStudent.id)
+    if (!authenticatedStudent?.id || !parentPortalData) return [];
+    return parentPortalData.parentLeaves
       .slice()
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       .slice(0, 8);
-  }, [parentLeaves, authenticatedStudent]);
+  }, [parentPortalData, authenticatedStudent]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,11 +112,11 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
 
     setLoggingIn(true);
     try {
-      const session = await loginParentStudent(nis, credential);
+      const result = await loginParentStudent(nis, credential);
       setNis('');
       setCredential('');
-      onLoginSuccess(session);
-      onNotify('success', `Selamat datang, Wali Murid dari ${session.fullName}.`);
+      onLoginSuccess(result);
+      onNotify('success', `Selamat datang, Wali Murid dari ${result.session.fullName}.`);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -123,6 +126,16 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
       onNotify('error', msg);
     } finally {
       setLoggingIn(false);
+    }
+  };
+
+  const handleAfterParentSubmit = async () => {
+    if (!authenticatedStudent?.id) return;
+    try {
+      const refreshed = await refreshParentPortalData(authenticatedStudent.id);
+      onRefreshPortalData(refreshed);
+    } catch {
+      // Non-fatal: submission itself already succeeded
     }
   };
 
@@ -137,9 +150,9 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
       <header className="border-b border-[#E5DAE4] bg-[#ECE4EB]/80">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
-            {settings.schoolLogo ? (
+            {publicInfo.schoolLogo ? (
               <img
-                src={settings.schoolLogo}
+                src={publicInfo.schoolLogo}
                 alt="Logo Sekolah"
                 referrerPolicy="no-referrer"
                 className="h-10 w-10 shrink-0 rounded-xl bg-white object-contain p-1 shadow-xs"
@@ -154,10 +167,10 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
                 Portal Wali Murid · Absensi Kehadiran
               </p>
               <h1 className="truncate font-display text-base sm:text-lg font-extrabold text-[#423243]">
-                {settings.schoolName || 'SIAS Sekolah'}
+                {publicInfo.schoolName || 'SIAS Sekolah'}
               </h1>
-              {settings.schoolAddress && (
-                <p className="truncate text-xs text-[#756276]">{settings.schoolAddress}</p>
+              {publicInfo.schoolAddress && (
+                <p className="truncate text-xs text-[#756276]">{publicInfo.schoolAddress}</p>
               )}
             </div>
           </div>
@@ -167,7 +180,7 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
               <div className="hidden sm:block text-right">
                 <p className="text-xs font-bold text-[#423243]">{authenticatedStudent.fullName}</p>
                 <p className="font-mono text-[11px] text-[#756276]">
-                  NIS {authenticatedStudent.nis} · {classMap.get(authenticatedStudent.classId)?.name || '-'}
+                  NIS {authenticatedStudent.nis} · {schoolClass?.name || '-'}
                 </p>
               </div>
               <button
@@ -186,7 +199,7 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
               className="inline-flex items-center gap-1.5 rounded-full border border-[#D5C6D3] bg-white px-3.5 py-2 text-xs font-semibold text-[#423243] hover:bg-[#FAF8F5] whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5 text-[#6D546E]" />
-              Masuk Mode Sekolah / Admin
+              Login Admin / Guru
             </button>
           )}
         </div>
@@ -317,9 +330,9 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
                   Input Absen Kehadiran — {authenticatedStudent.fullName}
                 </h2>
                 <p className="mt-0.5 text-xs text-[#574158]">
-                  Kelas {classMap.get(authenticatedStudent.classId)?.name || '-'} · NIS{' '}
+                  Kelas {schoolClass?.name || '-'} · NIS{' '}
                   <span className="font-mono">{authenticatedStudent.nis}</span> · TA{' '}
-                  {settings.activeAcademicYear} · Semester {settings.activeSemester}
+                  {publicInfo.activeAcademicYear} · Semester {publicInfo.activeSemester}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#6D546E] px-3 py-1 text-xs font-semibold text-white">
@@ -329,12 +342,13 @@ export const ParentPortalStandalone: React.FC<ParentPortalStandaloneProps> = ({
             </div>
 
             <ParentLeaveForm
-              classes={classes}
-              students={students}
-              settings={settings}
+              classes={schoolClass ? [schoolClass] : []}
+              students={[authenticatedStudent]}
+              settings={effectiveSettings}
               lockedStudent={authenticatedStudent}
               allowPresentStatus={true}
               onNotify={onNotify}
+              onSubmitted={handleAfterParentSubmit}
             />
 
             {(studentAttendanceHistory.length > 0 || studentLeaveHistory.length > 0) && (

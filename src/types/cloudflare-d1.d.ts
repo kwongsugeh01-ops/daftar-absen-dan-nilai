@@ -32,6 +32,8 @@ export interface CloudflareEnv {
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_D1_DATABASE_ID?: string;
   CLOUDFLARE_API_TOKEN?: string;
+  ADMIN_PASSCODE?: string;
+  ADMIN_SESSION_SECRET?: string;
 }
 
 export interface PagesEventContext<

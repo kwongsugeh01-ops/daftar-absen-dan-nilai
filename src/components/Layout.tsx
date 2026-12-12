@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   GraduationCap,
   LayoutDashboard,
+  LogOut,
   Menu,
   Search,
   Settings,
@@ -18,7 +19,13 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { AppSettings, NavigationPage, SchoolClass, Student } from '../types/academic';
+import type {
+  AdminAuthSession,
+  AppSettings,
+  NavigationPage,
+  SchoolClass,
+  Student,
+} from '../types/academic';
 import { OfflineBanner, PWAInstallButton } from './PWAInstallButton';
 
 interface LayoutProps {
@@ -29,6 +36,8 @@ interface LayoutProps {
   settings: AppSettings;
   students: Student[];
   classes: SchoolClass[];
+  adminSession: AdminAuthSession;
+  onLogout: () => void;
   pendingParentLeavesCount?: number;
   children: React.ReactNode;
 }
@@ -73,6 +82,8 @@ export const Layout: React.FC<LayoutProps> = ({
   settings,
   students,
   classes,
+  adminSession,
+  onLogout,
   pendingParentLeavesCount = 0,
   children,
 }) => {
@@ -85,7 +96,8 @@ export const Layout: React.FC<LayoutProps> = ({
     setMobileOpen(false);
   };
 
-  const operatorInitials = (settings.operatorName || 'OP')
+  const displayOperator = settings.operatorName || adminSession.username || 'Operator';
+  const operatorInitials = displayOperator
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
@@ -177,10 +189,10 @@ export const Layout: React.FC<LayoutProps> = ({
             </div>
             <div className="min-w-0">
               <p className="truncate text-[13px] font-bold leading-tight text-[#423243]">
-                {settings.operatorName || 'Operator'}
+                {displayOperator}
               </p>
               <p className="mt-0.5 truncate text-[11px] text-[#756276]">
-                {settings.schoolName || 'SIAS Sekolah'}
+                Admin/Guru · {adminSession.username}
               </p>
             </div>
           </div>
@@ -254,20 +266,44 @@ export const Layout: React.FC<LayoutProps> = ({
           </ul>
         </nav>
 
-        {/* Compact Sidebar Footer */}
-        {!collapsed && (
-          <div className="shrink-0 border-t border-[#D5C6D3]/70 px-4 py-2.5 text-[11px] text-[#756276]">
-            <p className="truncate font-semibold text-[#423243]">
-              TA {settings.activeAcademicYear} · Sem {settings.activeSemester}
-            </p>
-            <p className="mt-0.5 truncate">Database Lokal (IndexedDB)</p>
+        {/* Compact Sidebar Footer + Logout */}
+        {!collapsed ? (
+          <div className="shrink-0 border-t border-[#D5C6D3]/70 px-3 py-2.5 space-y-2 text-[11px] text-[#756276]">
+            <div className="px-1">
+              <p className="truncate font-semibold text-[#423243]">
+                TA {settings.activeAcademicYear} · Sem {settings.activeSemester}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onLogout();
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-white/80 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Keluar Admin / Guru</span>
+            </button>
+          </div>
+        ) : (
+          <div className="shrink-0 border-t border-[#D5C6D3]/70 p-2 flex justify-center">
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Keluar Admin / Guru"
+              aria-label="Keluar Admin / Guru"
+              className="rounded-xl p-2 text-red-600 hover:bg-red-50 transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
         )}
       </div>
     );
   };
 
-  const firstName = (settings.operatorName || 'Operator').split(' ')[0].toUpperCase();
+  const firstName = displayOperator.split(' ')[0].toUpperCase();
 
   return (
     <div className="flex min-h-screen bg-[#FAF8F5] text-[#423243]">
@@ -421,6 +457,15 @@ export const Layout: React.FC<LayoutProps> = ({
 
             <OfflineBanner />
             <PWAInstallButton />
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Keluar dari sesi Admin / Guru"
+              className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 whitespace-nowrap"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
           </div>
         </header>
 

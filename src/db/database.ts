@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AdminAuthSession,
   AppSettings,
   AttendanceRecord,
   AttendanceStatus,
@@ -9,6 +10,7 @@ import type {
   ParentLeaveApprovalStatus,
   ParentLeaveRequest,
   ParentLeaveStatus,
+  PublicSchoolInfo,
   SchoolClass,
   SchoolLevel,
   Student,
@@ -18,6 +20,9 @@ import {
   checkD1Status,
   d1BulkGrades,
   d1BulkStudents,
+  d1ChangeAdminCredentials,
+  d1ClaimAdmin,
+  d1CompleteOnboarding,
   d1CreateClass,
   d1CreateGrade,
   d1CreateStudent,
@@ -26,9 +31,12 @@ import {
   d1DeleteGrade,
   d1DeleteParentLeave,
   d1DeleteStudent,
+  d1FetchParentPortalMe,
+  d1LoginAdmin,
   d1LoginParent,
   d1ResetAll,
   d1RestoreBackup,
+  d1RestoreOnboardingBackup,
   d1SaveAttendance,
   d1SaveSettings,
   d1SubmitParentLeave,
@@ -37,7 +45,12 @@ import {
   d1UpdateParentLeaveApproval,
   d1UpdateStudent,
   fetchD1Bootstrap,
+  fetchPublicSchoolInfo,
+  getAdminBearerToken,
   isD1Active,
+  setAdminBearerToken,
+  setParentBearerToken,
+  type ParentPortalPayload,
 } from './d1Client';
 
 export const DEFAULT_SUBJECTS = [
@@ -117,6 +130,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   parentPortalEnabled: true,
   autoSyncParentLeave: true,
   parentAccessCode: '',
+  adminUsername: '',
+  adminConfigured: false,
 };
 
 class SIASDatabase extends Dexie {
@@ -240,7 +255,10 @@ export async function ensureAppSettings(): Promise<AppSettings> {
   return DEFAULT_SETTINGS;
 }
 
-export async function initDatabaseAndSync(): Promise<AppSettings> {
+export async function initAppStartup(): Promise<{
+  d1Available: boolean;
+  publicInfo: PublicSchoolInfo;
+}> {
   if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
     navigator.storage.persist().catch(() => {
       // Ignore if browser rejects persistent storage prompt
@@ -249,15 +267,39 @@ export async function initDatabaseAndSync(): Promise<AppSettings> {
 
   const d1Available = await checkD1Status();
   if (d1Available) {
-    try {
-      const bootstrap = await fetchD1Bootstrap();
-      return await syncBootstrapToIndexedDB(bootstrap);
-    } catch {
-      // Fall back to local IndexedDB cache if bootstrap request fails
-    }
+    const publicInfo = await fetchPublicSchoolInfo();
+    return { d1Available: true, publicInfo };
   }
 
+  const localSettings = await ensureAppSettings();
+  const publicInfo: PublicSchoolInfo = {
+    schoolName: localSettings.schoolName,
+    schoolLevel: localSettings.schoolLevel,
+    schoolAddress: localSettings.schoolAddress,
+    schoolLogo: localSettings.schoolLogo,
+    activeAcademicYear: localSettings.activeAcademicYear,
+    activeSemester: localSettings.activeSemester,
+    onboardingCompleted: Boolean(localSettings.onboardingCompleted),
+    parentPortalEnabled: localSettings.parentPortalEnabled !== false,
+    autoSyncParentLeave: localSettings.autoSyncParentLeave !== false,
+    hasParentAccessCode: Boolean((localSettings.parentAccessCode ?? '').trim()),
+    adminConfigured: Boolean((localSettings.adminPasswordHash ?? '').trim()),
+    adminUsername: localSettings.adminUsername ?? '',
+  };
+
+  return { d1Available: false, publicInfo };
+}
+
+export async function loadAdminWorkspaceData(): Promise<AppSettings> {
+  if (isD1Active()) {
+    const bootstrap = await fetchD1Bootstrap();
+    return syncBootstrapToIndexedDB(bootstrap);
+  }
   return ensureAppSettings();
+}
+
+export async function initDatabaseAndSync(): Promise<AppSettings> {
+  return loadAdminWorkspaceData();
 }
 
 export async function completeOnboardingSetup(input: {
@@ -265,6 +307,19 @@ export async function completeOnboardingSetup(input: {
   schoolLevel: SchoolLevel;
   schoolAddress: string;
 }): Promise<AppSettings> {
+  const subjects = SUBJECTS_BY_LEVEL[input.schoolLevel] ?? DEFAULT_SUBJECTS;
+
+  if (isD1Active()) {
+    const saved = await d1CompleteOnboarding({
+      schoolName: input.schoolName.trim(),
+      schoolLevel: input.schoolLevel,
+      schoolAddress: input.schoolAddress.trim(),
+      subjects,
+    });
+    await db.settings.put(saved);
+    return saved;
+  }
+
   const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
   const updated: AppSettings = {
     ...DEFAULT_SETTINGS,
@@ -273,18 +328,19 @@ export async function completeOnboardingSetup(input: {
     schoolName: input.schoolName.trim(),
     schoolLevel: input.schoolLevel,
     schoolAddress: input.schoolAddress.trim(),
-    subjects: SUBJECTS_BY_LEVEL[input.schoolLevel] ?? DEFAULT_SUBJECTS,
+    subjects,
     onboardingCompleted: true,
   };
-
-  if (isD1Active()) {
-    const saved = await d1SaveSettings(updated);
-    await db.settings.put(saved);
-    return saved;
-  }
-
   await db.settings.put(updated);
   return updated;
+}
+
+export async function restoreOnboardingBackup(payload: BackupPayload): Promise<void> {
+  if (isD1Active()) {
+    await d1RestoreOnboardingBackup(payload);
+    return;
+  }
+  await restoreFullBackup(payload);
 }
 
 export async function saveSettingsAndRecalculate(
@@ -524,6 +580,21 @@ export async function clearAllAcademicData(): Promise<void> {
   );
 }
 
+export async function clearLocalWorkspaceCache(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [db.classes, db.students, db.attendance, db.grades, db.parentLeaves, db.settings],
+    async () => {
+      await db.grades.clear();
+      await db.attendance.clear();
+      await db.parentLeaves.clear();
+      await db.students.clear();
+      await db.classes.clear();
+      await db.settings.clear();
+    }
+  );
+}
+
 export async function resetEverythingIncludingSettings(): Promise<AppSettings> {
   if (isD1Active()) {
     await d1ResetAll(true);
@@ -540,6 +611,8 @@ export async function resetEverythingIncludingSettings(): Promise<AppSettings> {
       await db.settings.put(DEFAULT_SETTINGS);
     }
   );
+  logoutAdminUser();
+  logoutParentStudent();
   clearPreferences();
   return DEFAULT_SETTINGS;
 }
@@ -684,10 +757,185 @@ function verifyLocalParentCredential(
   return false;
 }
 
+const localEncoder = new TextEncoder();
+
+function localBytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function localHexToBytes(hex: string): Uint8Array {
+  if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length % 2 !== 0) {
+    return new Uint8Array(0);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function hashLocalPassword(password: string): Promise<string> {
+  const iterations = 120000;
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    localEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2$${iterations}$${localBytesToHex(salt)}$${localBytesToHex(new Uint8Array(bits))}`;
+}
+
+async function verifyLocalPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number(parts[1]);
+  const salt = localHexToBytes(parts[2]);
+  const expected = localHexToBytes(parts[3]);
+  if (!Number.isInteger(iterations) || iterations < 10000 || salt.length < 8 || expected.length !== 32) {
+    return false;
+  }
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    localEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  const actual = new Uint8Array(bits);
+  if (actual.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < actual.length; i++) {
+    diff |= actual[i] ^ expected[i];
+  }
+  return diff === 0;
+}
+
+export async function claimAdminCredentials(
+  username: string,
+  password: string
+): Promise<AdminAuthSession> {
+  const cleanUser = username.trim() || 'admin';
+  if (cleanUser.length < 3) throw new Error('Username minimal 3 karakter.');
+  if (password.length < 6) throw new Error('Password minimal 6 karakter.');
+
+  if (isD1Active()) {
+    return d1ClaimAdmin(cleanUser, password);
+  }
+
+  const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  if (current.adminPasswordHash) {
+    throw new Error('Akun Admin / Guru sudah dibuat sebelumnya.');
+  }
+  const passwordHash = await hashLocalPassword(password);
+  await db.settings.put({
+    ...DEFAULT_SETTINGS,
+    ...current,
+    id: 'main',
+    adminUsername: cleanUser,
+    adminPasswordHash: passwordHash,
+    adminConfigured: true,
+  });
+
+  return {
+    username: cleanUser,
+    role: 'admin',
+    loggedInAt: new Date().toISOString(),
+  };
+}
+
+export async function loginAdminUser(
+  username: string,
+  password: string
+): Promise<AdminAuthSession> {
+  const cleanUser = username.trim();
+  if (!password) throw new Error('Password wajib diisi.');
+
+  if (isD1Active()) {
+    return d1LoginAdmin(cleanUser, password);
+  }
+
+  const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  const storedHash = (current.adminPasswordHash ?? '').trim();
+  const storedUser = (current.adminUsername ?? '').trim() || 'admin';
+  if (!storedHash) {
+    throw new Error('Akun Admin / Guru belum dibuat.');
+  }
+  if (!cleanUser || cleanUser.toLowerCase() !== storedUser.toLowerCase()) {
+    throw new Error('Username atau password Admin / Guru tidak sesuai.');
+  }
+  if (!(await verifyLocalPassword(password, storedHash))) {
+    throw new Error('Username atau password Admin / Guru tidak sesuai.');
+  }
+
+  return {
+    username: storedUser,
+    role: 'admin',
+    loggedInAt: new Date().toISOString(),
+  };
+}
+
+export async function changeAdminCredentials(
+  currentPassword: string,
+  newUsername: string,
+  newPassword: string
+): Promise<AdminAuthSession> {
+  const cleanUser = newUsername.trim();
+  if (!currentPassword) throw new Error('Password saat ini wajib diisi.');
+  if (cleanUser.length < 3) throw new Error('Username baru minimal 3 karakter.');
+  if (newPassword.length < 6) throw new Error('Password baru minimal 6 karakter.');
+
+  if (isD1Active()) {
+    return d1ChangeAdminCredentials(currentPassword, cleanUser, newPassword);
+  }
+
+  const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  const storedHash = (current.adminPasswordHash ?? '').trim();
+  if (!storedHash || !(await verifyLocalPassword(currentPassword, storedHash))) {
+    throw new Error('Password saat ini tidak sesuai.');
+  }
+  const nextHash = await hashLocalPassword(newPassword);
+  await db.settings.put({
+    ...DEFAULT_SETTINGS,
+    ...current,
+    id: 'main',
+    adminUsername: cleanUser,
+    adminPasswordHash: nextHash,
+    adminConfigured: true,
+  });
+
+  return {
+    username: cleanUser,
+    role: 'admin',
+    loggedInAt: new Date().toISOString(),
+  };
+}
+
+export function logoutAdminUser(): void {
+  setAdminBearerToken(null);
+}
+
+export function logoutParentStudent(): void {
+  setParentBearerToken(null);
+}
+
 export async function loginParentStudent(
   nis: string,
   credential: string
-): Promise<ParentAuthSession> {
+): Promise<ParentPortalPayload & { session: ParentAuthSession }> {
   const cleanNis = nis.trim();
   const cleanCred = credential.trim();
   if (!cleanNis || !cleanCred) {
@@ -717,12 +965,47 @@ export async function loginParentStudent(
     throw new Error('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.');
   }
 
+  const [schoolClass, attRows, leaveRows] = await Promise.all([
+    db.classes.get(student.classId),
+    db.attendance.where('studentId').equals(student.id).toArray(),
+    db.parentLeaves.where('studentId').equals(student.id).toArray(),
+  ]);
+
   return {
-    studentId: student.id,
-    nis: student.nis,
-    fullName: student.fullName,
-    classId: student.classId,
-    loggedInAt: new Date().toISOString(),
+    session: {
+      studentId: student.id,
+      nis: student.nis,
+      fullName: student.fullName,
+      classId: student.classId,
+      loggedInAt: new Date().toISOString(),
+    },
+    student,
+    schoolClass: schoolClass ?? null,
+    attendance: attRows.sort((a, b) => b.date.localeCompare(a.date)),
+    parentLeaves: leaveRows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+  };
+}
+
+export async function refreshParentPortalData(
+  studentId: number
+): Promise<ParentPortalPayload> {
+  if (isD1Active()) {
+    return d1FetchParentPortalMe();
+  }
+  const student = await db.students.get(studentId);
+  if (!student || !student.id) {
+    throw new Error('Data siswa tidak ditemukan.');
+  }
+  const [schoolClass, attRows, leaveRows] = await Promise.all([
+    db.classes.get(student.classId),
+    db.attendance.where('studentId').equals(student.id).toArray(),
+    db.parentLeaves.where('studentId').equals(student.id).toArray(),
+  ]);
+  return {
+    student,
+    schoolClass: schoolClass ?? null,
+    attendance: attRows.sort((a, b) => b.date.localeCompare(a.date)),
+    parentLeaves: leaveRows.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
   };
 }
 
@@ -763,11 +1046,6 @@ export async function submitParentLeaveRequest(input: {
   autoSynced: boolean;
   appliedDatesCount: number;
 }> {
-  const settings = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
-  if (settings.parentPortalEnabled === false) {
-    throw new Error('Fitur Izin Wali Murid saat ini sedang dinonaktifkan oleh sekolah.');
-  }
-
   const dates = expandLeaveDates(input.startDate, input.endDate);
   if (dates.length === 0) {
     throw new Error('Rentang tanggal kehadiran tidak valid.');
@@ -778,19 +1056,26 @@ export async function submitParentLeaveRequest(input: {
 
   if (isD1Active()) {
     const res = await d1SubmitParentLeave(input);
-    await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
-      if (res.parentLeave) {
-        await db.parentLeaves.put(res.parentLeave);
-      }
-      if (res.attendanceRecords.length > 0) {
-        await db.attendance.bulkPut(res.attendanceRecords);
-      }
-    });
+    if (getAdminBearerToken()) {
+      await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
+        if (res.parentLeave) {
+          await db.parentLeaves.put(res.parentLeave);
+        }
+        if (res.attendanceRecords.length > 0) {
+          await db.attendance.bulkPut(res.attendanceRecords);
+        }
+      });
+    }
     return {
       parentLeave: res.parentLeave,
       autoSynced: res.autoSynced,
       appliedDatesCount: res.attendanceRecords.length,
     };
+  }
+
+  const settings = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  if (settings.parentPortalEnabled === false) {
+    throw new Error('Fitur Izin Wali Murid saat ini sedang dinonaktifkan oleh sekolah.');
   }
 
   const now = new Date().toISOString();

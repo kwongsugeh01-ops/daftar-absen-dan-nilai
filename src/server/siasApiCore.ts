@@ -1,4 +1,5 @@
 import type {
+  AdminAuthSession,
   AppSettings,
   AttendanceRecord,
   AttendanceStatus,
@@ -11,6 +12,7 @@ import type {
   ParentLeaveRequest,
   ParentLeaveStatus,
   PredicateRule,
+  PublicSchoolInfo,
   SchoolClass,
   SchoolLevel,
   SemesterType,
@@ -80,6 +82,8 @@ export const DEFAULT_D1_SETTINGS: AppSettings = {
   parentPortalEnabled: true,
   autoSyncParentLeave: true,
   parentAccessCode: '',
+  adminUsername: '',
+  adminConfigured: false,
 };
 
 interface SettingsDbRow {
@@ -99,6 +103,8 @@ interface SettingsDbRow {
   parentPortalEnabled?: number;
   autoSyncParentLeave?: number;
   parentAccessCode?: string;
+  adminUsername?: string;
+  adminPasswordHash?: string;
   updatedAt?: string;
 }
 
@@ -128,6 +134,8 @@ const DDL_QUERIES = [
     parentPortalEnabled INTEGER NOT NULL DEFAULT 1,
     autoSyncParentLeave INTEGER NOT NULL DEFAULT 1,
     parentAccessCode TEXT NOT NULL DEFAULT '',
+    adminUsername TEXT NOT NULL DEFAULT '',
+    adminPasswordHash TEXT NOT NULL DEFAULT '',
     updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
   `CREATE TABLE IF NOT EXISTS classes (
@@ -266,6 +274,8 @@ export async function ensureSchema(db: D1Database, useExec: boolean): Promise<vo
     'ALTER TABLE settings ADD COLUMN parentPortalEnabled INTEGER NOT NULL DEFAULT 1',
     'ALTER TABLE settings ADD COLUMN autoSyncParentLeave INTEGER NOT NULL DEFAULT 1',
     "ALTER TABLE settings ADD COLUMN parentAccessCode TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE settings ADD COLUMN adminUsername TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE settings ADD COLUMN adminPasswordHash TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE attendance ADD COLUMN source TEXT NOT NULL DEFAULT 'guru'",
     'ALTER TABLE attendance ADD COLUMN parentLeaveId INTEGER DEFAULT NULL',
   ];
@@ -296,8 +306,14 @@ export async function getReadyD1(env: CloudflareEnv): Promise<{
   return { db, source };
 }
 
-function mapSettingsRow(row: SettingsDbRow | null): AppSettings {
-  if (!row) return { ...DEFAULT_D1_SETTINGS };
+function mapSettingsRow(row: SettingsDbRow | null, env?: CloudflareEnv): AppSettings {
+  const hasEnvPasscode = Boolean((env?.ADMIN_PASSCODE ?? '').trim());
+  if (!row) {
+    return {
+      ...DEFAULT_D1_SETTINGS,
+      adminConfigured: hasEnvPasscode,
+    };
+  }
   const parsedLevel = VALID_LEVELS.includes(row.schoolLevel as SchoolLevel)
     ? (row.schoolLevel as SchoolLevel)
     : undefined;
@@ -331,10 +347,22 @@ function mapSettingsRow(row: SettingsDbRow | null): AppSettings {
     autoSyncParentLeave:
       row.autoSyncParentLeave === undefined ? true : Boolean(row.autoSyncParentLeave),
     parentAccessCode: row.parentAccessCode ?? '',
+    adminUsername: row.adminUsername ?? '',
+    adminConfigured: hasEnvPasscode || Boolean((row.adminPasswordHash ?? '').trim()),
   };
 }
 
-async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise<AppSettings> {
+async function upsertSettingsRow(
+  db: D1Database,
+  settings: AppSettings,
+  env?: CloudflareEnv,
+  adminCredentials?: { adminUsername: string; adminPasswordHash: string }
+): Promise<AppSettings> {
+  const existingRow = await db
+    .prepare('SELECT adminUsername, adminPasswordHash FROM settings WHERE id = ?')
+    .bind('main')
+    .first<{ adminUsername?: string; adminPasswordHash?: string }>();
+
   const cleanLevel =
     settings.schoolLevel && VALID_LEVELS.includes(settings.schoolLevel)
       ? settings.schoolLevel
@@ -353,6 +381,14 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
   const parentPortalFlag = settings.parentPortalEnabled === false ? 0 : 1;
   const autoSyncFlag = settings.autoSyncParentLeave === false ? 0 : 1;
   const parentAccessCode = (settings.parentAccessCode ?? '').trim();
+  const adminUsername =
+    adminCredentials !== undefined
+      ? adminCredentials.adminUsername.trim()
+      : (existingRow?.adminUsername ?? '');
+  const adminPasswordHash =
+    adminCredentials !== undefined
+      ? adminCredentials.adminPasswordHash
+      : (existingRow?.adminPasswordHash ?? '');
   const now = new Date().toISOString();
 
   await db
@@ -361,8 +397,9 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
         id, schoolName, schoolLevel, schoolAddress, schoolLogo,
         principalName, operatorName, activeAcademicYear, activeSemester,
         subjectsJson, weightsJson, predicateRulesJson, onboardingCompleted,
-        parentPortalEnabled, autoSyncParentLeave, parentAccessCode, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        parentPortalEnabled, autoSyncParentLeave, parentAccessCode,
+        adminUsername, adminPasswordHash, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         schoolName = excluded.schoolName,
         schoolLevel = excluded.schoolLevel,
@@ -379,6 +416,8 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
         parentPortalEnabled = excluded.parentPortalEnabled,
         autoSyncParentLeave = excluded.autoSyncParentLeave,
         parentAccessCode = excluded.parentAccessCode,
+        adminUsername = excluded.adminUsername,
+        adminPasswordHash = excluded.adminPasswordHash,
         updatedAt = excluded.updatedAt`
     )
     .bind(
@@ -398,6 +437,8 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
       parentPortalFlag,
       autoSyncFlag,
       parentAccessCode,
+      adminUsername,
+      adminPasswordHash,
       now
     )
     .run();
@@ -407,16 +448,25 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
     .bind('main')
     .first<SettingsDbRow>();
 
-  return mapSettingsRow(row);
+  return mapSettingsRow(row, env);
 }
 
-async function readOrInitSettings(db: D1Database): Promise<AppSettings> {
+async function readOrInitSettingsRow(db: D1Database): Promise<SettingsDbRow | null> {
   const existing = await db
     .prepare('SELECT * FROM settings WHERE id = ?')
     .bind('main')
     .first<SettingsDbRow>();
-  if (existing) return mapSettingsRow(existing);
-  return upsertSettingsRow(db, DEFAULT_D1_SETTINGS);
+  if (existing) return existing;
+  await upsertSettingsRow(db, DEFAULT_D1_SETTINGS);
+  return db
+    .prepare('SELECT * FROM settings WHERE id = ?')
+    .bind('main')
+    .first<SettingsDbRow>();
+}
+
+async function readOrInitSettings(db: D1Database, env?: CloudflareEnv): Promise<AppSettings> {
+  const row = await readOrInitSettingsRow(db);
+  return mapSettingsRow(row, env);
 }
 
 export async function handleHealth(env: CloudflareEnv): Promise<{
@@ -467,7 +517,7 @@ export async function handleBootstrap(env: CloudflareEnv) {
   const { db } = await getReadyD1(env);
   const [settings, classesRes, studentsRes, attendanceRes, gradesRes, parentLeavesRes] =
     await Promise.all([
-      readOrInitSettings(db),
+      readOrInitSettings(db, env),
       db.prepare('SELECT * FROM classes ORDER BY id ASC').all<SchoolClass>(),
       db.prepare('SELECT * FROM students ORDER BY id ASC').all<Student>(),
       db.prepare('SELECT * FROM attendance ORDER BY id ASC').all<AttendanceRecord>(),
@@ -488,7 +538,7 @@ export async function handleBootstrap(env: CloudflareEnv) {
 
 export async function handleGetSettings(env: CloudflareEnv) {
   const { db } = await getReadyD1(env);
-  const settings = await readOrInitSettings(db);
+  const settings = await readOrInitSettings(db, env);
   return { ok: true, settings };
 }
 
@@ -521,7 +571,7 @@ export async function handlePutSettings(
     }
   }
 
-  const savedSettings = await upsertSettingsRow(db, payloadSettings);
+  const savedSettings = await upsertSettingsRow(db, payloadSettings, env);
   const recalculated =
     body && typeof body === 'object' && 'recalculatedGrades' in body && Array.isArray(body.recalculatedGrades)
       ? body.recalculatedGrades
@@ -1604,7 +1654,10 @@ export async function handleWipeAll(env: CloudflareEnv, includeSettings: boolean
   ]);
 
   if (includeSettings) {
-    const freshSettings = await upsertSettingsRow(db, DEFAULT_D1_SETTINGS);
+    const freshSettings = await upsertSettingsRow(db, DEFAULT_D1_SETTINGS, env, {
+      adminUsername: '',
+      adminPasswordHash: '',
+    });
     return { ok: true, settings: freshSettings };
   }
   return { ok: true };
@@ -1701,12 +1754,504 @@ function verifyStudentParentCredential(
   return false;
 }
 
+interface AuthTokenPayload {
+  role: 'admin' | 'parent';
+  sub: string;
+  studentId?: number;
+  exp: number;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+let ephemeralSecretBytes: Uint8Array | null = null;
+
+function getSessionSecretBytes(env: CloudflareEnv): Uint8Array {
+  const configured = (env.ADMIN_SESSION_SECRET ?? '').trim();
+  if (configured) {
+    return textEncoder.encode(configured);
+  }
+  if (!ephemeralSecretBytes) {
+    ephemeralSecretBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  }
+  return ephemeralSecretBytes;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (!/^[0-9a-fA-F]+$/.test(hex) || hex.length % 2 !== 0) {
+    return new Uint8Array(0);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function constantTimeEqualStrings(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([
+    globalThis.crypto.subtle.digest('SHA-256', textEncoder.encode(a)),
+    globalThis.crypto.subtle.digest('SHA-256', textEncoder.encode(b)),
+  ]);
+  return constantTimeEqualBytes(new Uint8Array(da), new Uint8Array(db));
+}
+
+async function hashAdminPassword(password: string): Promise<string> {
+  const iterations = 120000;
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2$${iterations}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(bits))}`;
+}
+
+async function verifyAdminPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number(parts[1]);
+  const salt = hexToBytes(parts[2]);
+  const expected = hexToBytes(parts[3]);
+  if (!Number.isInteger(iterations) || iterations < 10000 || salt.length < 8 || expected.length !== 32) {
+    return false;
+  }
+
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: salt as BufferSource,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return constantTimeEqualBytes(new Uint8Array(bits), expected);
+}
+
+async function signAuthToken(env: CloudflareEnv, payload: AuthTokenPayload): Promise<string> {
+  const payloadB64 = toBase64Url(textEncoder.encode(JSON.stringify(payload)));
+  const secretKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    getSessionSecretBytes(env) as BufferSource,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await globalThis.crypto.subtle.sign(
+    'HMAC',
+    secretKey,
+    textEncoder.encode(payloadB64)
+  );
+  return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifyAuthToken(
+  env: CloudflareEnv,
+  token: string
+): Promise<AuthTokenPayload | null> {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const secretKey = await globalThis.crypto.subtle.importKey(
+      'raw',
+      getSessionSecretBytes(env) as BufferSource,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = fromBase64Url(sigB64);
+    const ok = await globalThis.crypto.subtle.verify(
+      'HMAC',
+      secretKey,
+      sigBytes as BufferSource,
+      textEncoder.encode(payloadB64)
+    );
+    if (!ok) return null;
+
+    const payload = JSON.parse(textDecoder.decode(fromBase64Url(payloadB64))) as AuthTokenPayload;
+    if (!payload || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+      return null;
+    }
+    if (payload.role !== 'admin' && payload.role !== 'parent') return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function extractBearerToken(authHeader: string | undefined | null): string {
+  if (!authHeader) return '';
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  return match ? match[1].trim() : '';
+}
+
+export async function requireAdminAuth(
+  env: CloudflareEnv,
+  authHeader: string | undefined | null
+): Promise<AuthTokenPayload> {
+  const token = extractBearerToken(authHeader);
+  if (!token) {
+    throw new ApiHttpError('Silakan login sebagai Admin / Guru terlebih dahulu.', 401);
+  }
+  const payload = await verifyAuthToken(env, token);
+  if (!payload || payload.role !== 'admin') {
+    throw new ApiHttpError('Sesi login Admin / Guru tidak valid atau telah berakhir.', 401);
+  }
+  return payload;
+}
+
+export async function requireAdminOrParentAuth(
+  env: CloudflareEnv,
+  authHeader: string | undefined | null,
+  targetStudentId?: number
+): Promise<AuthTokenPayload> {
+  const token = extractBearerToken(authHeader);
+  if (!token) {
+    throw new ApiHttpError('Silakan login terlebih dahulu.', 401);
+  }
+  const payload = await verifyAuthToken(env, token);
+  if (!payload) {
+    throw new ApiHttpError('Sesi login tidak valid atau telah berakhir.', 401);
+  }
+  if (payload.role === 'parent') {
+    if (
+      targetStudentId !== undefined &&
+      Number(payload.studentId) !== Number(targetStudentId)
+    ) {
+      throw new ApiHttpError('Akses ditolak: hanya diperbolehkan untuk siswa sendiri.', 403);
+    }
+  }
+  return payload;
+}
+
+export async function handleGetPublicSchool(env: CloudflareEnv) {
+  const { db } = await getReadyD1(env);
+  const row = await readOrInitSettingsRow(db);
+  const mapped = mapSettingsRow(row, env);
+  const info: PublicSchoolInfo = {
+    schoolName: mapped.schoolName,
+    schoolLevel: mapped.schoolLevel,
+    schoolAddress: mapped.schoolAddress,
+    schoolLogo: mapped.schoolLogo,
+    activeAcademicYear: mapped.activeAcademicYear,
+    activeSemester: mapped.activeSemester,
+    onboardingCompleted: Boolean(mapped.onboardingCompleted),
+    parentPortalEnabled: mapped.parentPortalEnabled !== false,
+    autoSyncParentLeave: mapped.autoSyncParentLeave !== false,
+    hasParentAccessCode: Boolean((mapped.parentAccessCode ?? '').trim()),
+    adminConfigured: Boolean(mapped.adminConfigured),
+    adminUsername: mapped.adminUsername ?? '',
+  };
+  return { ok: true, publicInfo: info };
+}
+
+export async function handleOnboardingSetup(
+  env: CloudflareEnv,
+  body: {
+    schoolName?: string;
+    schoolLevel?: SchoolLevel;
+    schoolAddress?: string;
+    subjects?: string[];
+  }
+) {
+  const { db } = await getReadyD1(env);
+  const existingRow = await readOrInitSettingsRow(db);
+  if (existingRow && Boolean(existingRow.onboardingCompleted)) {
+    throw new ApiHttpError(
+      'Data sekolah sudah terdaftar. Silakan login sebagai Admin / Guru.',
+      403
+    );
+  }
+
+  const schoolName = (body.schoolName ?? '').trim();
+  const schoolAddress = (body.schoolAddress ?? '').trim();
+  const schoolLevel = body.schoolLevel;
+  if (!schoolName) throw new ApiHttpError('Nama sekolah wajib diisi.', 400);
+  if (!schoolAddress) throw new ApiHttpError('Alamat sekolah wajib diisi.', 400);
+  if (!schoolLevel || !VALID_LEVELS.includes(schoolLevel)) {
+    throw new ApiHttpError('Jenjang pendidikan tidak valid.', 400);
+  }
+
+  const saved = await upsertSettingsRow(
+    db,
+    {
+      ...mapSettingsRow(existingRow, env),
+      schoolName,
+      schoolLevel,
+      schoolAddress,
+      subjects:
+        Array.isArray(body.subjects) && body.subjects.length > 0
+          ? body.subjects
+          : DEFAULT_D1_SUBJECTS,
+      onboardingCompleted: true,
+    },
+    env
+  );
+
+  return { ok: true, settings: saved };
+}
+
+export async function handleOnboardingRestore(
+  env: CloudflareEnv,
+  payload: Partial<BackupPayload>
+) {
+  const { db } = await getReadyD1(env);
+  const existingRow = await readOrInitSettingsRow(db);
+  if (existingRow && Boolean(existingRow.onboardingCompleted)) {
+    throw new ApiHttpError(
+      'Data sekolah sudah terdaftar. Login sebagai Admin / Guru untuk memulihkan backup.',
+      403
+    );
+  }
+  return handleRestoreBackup(env, payload);
+}
+
+export async function handleClaimAdmin(
+  env: CloudflareEnv,
+  body: { username?: string; password?: string }
+) {
+  const { db } = await getReadyD1(env);
+  const existingRow = await readOrInitSettingsRow(db);
+  if (!existingRow || !Boolean(existingRow.onboardingCompleted)) {
+    throw new ApiHttpError('Daftarkan data sekolah terlebih dahulu.', 400);
+  }
+
+  const envPasscode = (env.ADMIN_PASSCODE ?? '').trim();
+  if (envPasscode) {
+    throw new ApiHttpError(
+      'Akses admin dikelola oleh secret server ADMIN_PASSCODE. Silakan langsung login.',
+      403
+    );
+  }
+  if ((existingRow.adminPasswordHash ?? '').trim()) {
+    throw new ApiHttpError(
+      'Akun login Admin / Guru sudah dibuat sebelumnya. Silakan login menggunakan username dan password.',
+      409
+    );
+  }
+
+  const username = (body?.username ?? '').trim() || 'admin';
+  const password = body?.password ?? '';
+  if (username.length < 3) {
+    throw new ApiHttpError('Username minimal 3 karakter.', 400);
+  }
+  if (password.length < 6) {
+    throw new ApiHttpError('Password minimal 6 karakter.', 400);
+  }
+
+  const passwordHash = await hashAdminPassword(password);
+  const now = new Date().toISOString();
+  const updateRes = await db
+    .prepare(
+      `UPDATE settings
+       SET adminUsername = ?, adminPasswordHash = ?, updatedAt = ?
+       WHERE id = 'main' AND (adminPasswordHash IS NULL OR adminPasswordHash = '')`
+    )
+    .bind(username, passwordHash, now)
+    .run();
+
+  if ((updateRes.meta.changes ?? 0) === 0) {
+    throw new ApiHttpError('Akun login Admin / Guru sudah diklaim.', 409);
+  }
+
+  const session: AdminAuthSession = {
+    username,
+    role: 'admin',
+    loggedInAt: now,
+  };
+  const token = await signAuthToken(env, {
+    role: 'admin',
+    sub: username,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  });
+
+  return { ok: true, token, session };
+}
+
+export async function handleAdminLogin(
+  env: CloudflareEnv,
+  body: { username?: string; password?: string }
+) {
+  const { db } = await getReadyD1(env);
+  const row = await readOrInitSettingsRow(db);
+  if (!row || !Boolean(row.onboardingCompleted)) {
+    throw new ApiHttpError('Data sekolah belum terdaftar.', 400);
+  }
+
+  const username = (body?.username ?? '').trim();
+  const password = body?.password ?? '';
+  if (!password) {
+    throw new ApiHttpError('Password wajib diisi.', 400);
+  }
+
+  const envPasscode = (env.ADMIN_PASSCODE ?? '').trim();
+  let authenticatedUsername = username || row.adminUsername || 'admin';
+
+  if (envPasscode) {
+    const ok = await constantTimeEqualStrings(password, envPasscode);
+    if (!ok) {
+      throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
+    }
+    if (row.adminUsername && username && row.adminUsername.toLowerCase() !== username.toLowerCase()) {
+      throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
+    }
+  } else {
+    const storedHash = (row.adminPasswordHash ?? '').trim();
+    if (!storedHash) {
+      throw new ApiHttpError(
+        'Akun Admin / Guru belum dibuat. Silakan buat akun terlebih dahulu.',
+        403
+      );
+    }
+    const storedUser = (row.adminUsername ?? '').trim() || 'admin';
+    if (!username || username.toLowerCase() !== storedUser.toLowerCase()) {
+      throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
+    }
+    const valid = await verifyAdminPassword(password, storedHash);
+    if (!valid) {
+      throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
+    }
+    authenticatedUsername = storedUser;
+  }
+
+  const now = new Date().toISOString();
+  const session: AdminAuthSession = {
+    username: authenticatedUsername,
+    role: 'admin',
+    loggedInAt: now,
+  };
+  const token = await signAuthToken(env, {
+    role: 'admin',
+    sub: authenticatedUsername,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  });
+
+  return { ok: true, token, session };
+}
+
+export async function handleChangeAdminCredentials(
+  env: CloudflareEnv,
+  authHeader: string | undefined | null,
+  body: { currentPassword?: string; newUsername?: string; newPassword?: string }
+) {
+  await requireAdminAuth(env, authHeader);
+  const { db } = await getReadyD1(env);
+  const row = await readOrInitSettingsRow(db);
+  if (!row) {
+    throw new ApiHttpError('Pengaturan sekolah tidak ditemukan.', 404);
+  }
+
+  const envPasscode = (env.ADMIN_PASSCODE ?? '').trim();
+  if (envPasscode) {
+    throw new ApiHttpError(
+      'Password admin saat ini dikelola melalui secret ADMIN_PASSCODE pada server.',
+      400
+    );
+  }
+
+  const currentPassword = body?.currentPassword ?? '';
+  const newUsername = (body?.newUsername ?? '').trim() || row.adminUsername || 'admin';
+  const newPassword = body?.newPassword ?? '';
+
+  if (!currentPassword) {
+    throw new ApiHttpError('Password saat ini wajib diisi.', 400);
+  }
+  if (newUsername.length < 3) {
+    throw new ApiHttpError('Username baru minimal 3 karakter.', 400);
+  }
+  if (newPassword.length < 6) {
+    throw new ApiHttpError('Password baru minimal 6 karakter.', 400);
+  }
+
+  const storedHash = (row.adminPasswordHash ?? '').trim();
+  if (!storedHash || !(await verifyAdminPassword(currentPassword, storedHash))) {
+    throw new ApiHttpError('Password saat ini tidak sesuai.', 401);
+  }
+
+  const nextHash = await hashAdminPassword(newPassword);
+  const now = new Date().toISOString();
+  await db
+    .prepare('UPDATE settings SET adminUsername = ?, adminPasswordHash = ?, updatedAt = ? WHERE id = ?')
+    .bind(newUsername, nextHash, now, 'main')
+    .run();
+
+  const session: AdminAuthSession = {
+    username: newUsername,
+    role: 'admin',
+    loggedInAt: now,
+  };
+  const token = await signAuthToken(env, {
+    role: 'admin',
+    sub: newUsername,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  });
+
+  return { ok: true, token, session };
+}
+
 export async function handleParentLogin(
   env: CloudflareEnv,
   body: { nis?: string; credential?: string }
 ) {
   const { db } = await getReadyD1(env);
-  const settings = await readOrInitSettings(db);
+  const settings = await readOrInitSettings(db, env);
   if (settings.parentPortalEnabled === false) {
     throw new ApiHttpError('Fitur Portal Wali Murid sedang dinonaktifkan oleh sekolah.', 403);
   }
@@ -1731,15 +2276,83 @@ export async function handleParentLogin(
     throw new ApiHttpError('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.', 401);
   }
 
+  const studentId = Number(student.id);
+  const [schoolClass, attRes, leaveRes] = await Promise.all([
+    db.prepare('SELECT * FROM classes WHERE id = ?').bind(student.classId).first<SchoolClass>(),
+    db
+      .prepare('SELECT * FROM attendance WHERE studentId = ? ORDER BY date DESC, id DESC')
+      .bind(studentId)
+      .all<AttendanceRecord>(),
+    db
+      .prepare('SELECT * FROM parent_leaves WHERE studentId = ? ORDER BY id DESC')
+      .bind(studentId)
+      .all<ParentLeaveRequest>(),
+  ]);
+
   const session: ParentAuthSession = {
-    studentId: Number(student.id),
+    studentId,
     nis: student.nis,
     fullName: student.fullName,
     classId: Number(student.classId),
     loggedInAt: new Date().toISOString(),
   };
 
-  return { ok: true, session };
+  const token = await signAuthToken(env, {
+    role: 'parent',
+    sub: student.nis,
+    studentId,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
+  });
+
+  return {
+    ok: true,
+    session,
+    token,
+    student,
+    schoolClass: schoolClass ?? null,
+    attendance: attRes.results ?? [],
+    parentLeaves: leaveRes.results ?? [],
+  };
+}
+
+export async function handleGetParentPortalMe(
+  env: CloudflareEnv,
+  authHeader: string | undefined | null
+) {
+  const token = extractBearerToken(authHeader);
+  const payload = token ? await verifyAuthToken(env, token) : null;
+  if (!payload || payload.role !== 'parent' || !payload.studentId) {
+    throw new ApiHttpError('Sesi Wali Murid tidak valid. Silakan login kembali.', 401);
+  }
+
+  const { db } = await getReadyD1(env);
+  const student = await db
+    .prepare('SELECT * FROM students WHERE id = ?')
+    .bind(payload.studentId)
+    .first<Student>();
+  if (!student || !student.id) {
+    throw new ApiHttpError('Data siswa tidak ditemukan.', 404);
+  }
+
+  const [schoolClass, attRes, leaveRes] = await Promise.all([
+    db.prepare('SELECT * FROM classes WHERE id = ?').bind(student.classId).first<SchoolClass>(),
+    db
+      .prepare('SELECT * FROM attendance WHERE studentId = ? ORDER BY date DESC, id DESC')
+      .bind(payload.studentId)
+      .all<AttendanceRecord>(),
+    db
+      .prepare('SELECT * FROM parent_leaves WHERE studentId = ? ORDER BY id DESC')
+      .bind(payload.studentId)
+      .all<ParentLeaveRequest>(),
+  ]);
+
+  return {
+    ok: true,
+    student,
+    schoolClass: schoolClass ?? null,
+    attendance: attRes.results ?? [],
+    parentLeaves: leaveRes.results ?? [],
+  };
 }
 
 export async function handleGetParentLeaves(env: CloudflareEnv) {
@@ -1761,16 +2374,16 @@ export async function handleCreateParentLeave(
     reason?: string;
     parentName?: string;
     parentPhone?: string;
-  }
+  },
+  scopedParentStudentId?: number
 ) {
   const { db } = await getReadyD1(env);
-  const settings = await readOrInitSettings(db);
+  const settings = await readOrInitSettings(db, env);
   if (settings.parentPortalEnabled === false) {
     throw new ApiHttpError('Fitur Izin Wali Murid sedang dinonaktifkan oleh sekolah.', 403);
   }
 
-  const studentId = Number(body.studentId);
-  const classId = Number(body.classId);
+  const studentId = scopedParentStudentId ?? Number(body.studentId);
   const status = body.status as AttendanceStatus;
   const startDate = (body.startDate ?? '').trim();
   const endDate = (body.endDate ?? startDate).trim();
@@ -1780,9 +2393,6 @@ export async function handleCreateParentLeave(
 
   if (!Number.isInteger(studentId) || studentId <= 0) {
     throw new ApiHttpError('Siswa tidak valid.', 400);
-  }
-  if (!Number.isInteger(classId) || classId <= 0) {
-    throw new ApiHttpError('Kelas tidak valid.', 400);
   }
   if (!VALID_STATUSES.includes(status)) {
     throw new ApiHttpError('Status kehadiran harus Hadir, Izin, Sakit, atau Alpa.', 400);
@@ -1795,12 +2405,17 @@ export async function handleCreateParentLeave(
     throw new ApiHttpError('Rentang tanggal kehadiran tidak valid.', 400);
   }
 
-  const studentExists = await db
-    .prepare('SELECT id FROM students WHERE id = ?')
+  const studentRow = await db
+    .prepare('SELECT id, classId FROM students WHERE id = ?')
     .bind(studentId)
-    .first<{ id: number }>();
-  if (!studentExists) {
+    .first<{ id: number; classId: number }>();
+  if (!studentRow) {
     throw new ApiHttpError('Data siswa tidak ditemukan.', 404);
+  }
+
+  const classId = Number(studentRow.classId);
+  if (!Number.isInteger(classId) || classId <= 0) {
+    throw new ApiHttpError('Kelas tidak valid.', 400);
   }
 
   const now = new Date().toISOString();

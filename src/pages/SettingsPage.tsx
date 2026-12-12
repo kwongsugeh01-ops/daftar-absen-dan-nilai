@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ImagePlus, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
-import { db, saveSettingsAndRecalculate } from '../db/database';
+import { Eye, EyeOff, ImagePlus, KeyRound, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
+import { changeAdminCredentials, db, saveSettingsAndRecalculate } from '../db/database';
 import type {
+  AdminAuthSession,
   AppSettings,
   GradeRecord,
   GradeWeights,
@@ -16,12 +17,16 @@ import { AnimatedSection } from '../components/MotionPrimitives';
 
 interface SettingsPageProps {
   settings: AppSettings;
+  adminSession: AdminAuthSession;
+  onAdminSessionUpdated: (session: AdminAuthSession) => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
   onResetFromStart: () => Promise<void>;
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
+  adminSession,
+  onAdminSessionUpdated,
   onNotify,
   onResetFromStart,
 }) => {
@@ -33,8 +38,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [resetting, setResetting] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newUsername, setNewUsername] = useState(
+    settings.adminUsername || adminSession.username || 'admin'
+  );
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showAdminPasswords, setShowAdminPasswords] = useState(false);
+  const [savingCredentials, setSavingCredentials] = useState(false);
+
   useEffect(() => {
     setForm(settings);
+    if (settings.adminUsername) {
+      setNewUsername(settings.adminUsername);
+    }
   }, [settings]);
 
   const totalWeight = validateWeightsTotal(form.weights);
@@ -178,8 +195,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
+  const handleSaveAdminCredentials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUser = newUsername.trim();
+    if (!currentPassword) {
+      onNotify('error', 'Masukkan password saat ini untuk verifikasi.');
+      return;
+    }
+    if (cleanUser.length < 3) {
+      onNotify('error', 'Username baru minimal 3 karakter.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      onNotify('error', 'Password baru minimal 6 karakter.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      onNotify('error', 'Konfirmasi password baru tidak cocok.');
+      return;
+    }
+
+    setSavingCredentials(true);
+    try {
+      const updatedSession = await changeAdminCredentials(
+        currentPassword,
+        cleanUser,
+        newPassword
+      );
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      onAdminSessionUpdated(updatedSession);
+      onNotify('success', 'Username dan password Admin / Guru berhasil diperbarui.');
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error ? err.message : 'Gagal memperbarui kredensial Admin / Guru.'
+      );
+    } finally {
+      setSavingCredentials(false);
+    }
+  };
+
   return (
-    <form onSubmit={handleSaveSettings} className="space-y-5">
+    <div className="space-y-5">
+      <form onSubmit={handleSaveSettings} className="space-y-5">
       <AnimatedSection>
         <div className="rounded-[22px] border border-[#D9CCD7] bg-white p-6 space-y-5">
           <div>
@@ -626,16 +686,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </AnimatedSection>
 
-      <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <button
-          type="button"
-          onClick={() => setResetConfirmOpen(true)}
-          className="inline-flex items-center justify-center gap-2 rounded-full border border-red-200 bg-white px-5 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
-        >
-          <RotateCcw className="h-4 w-4" />
-          Reset dari Awal
-        </button>
-
+      <div className="flex justify-end">
         <motion.button
           whileHover={{ scale: 1.02 }}
           whileTap={{ scale: 0.98 }}
@@ -646,6 +697,143 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <Save className="h-4 w-4" />
           {saving ? 'Menyimpan Pengaturan...' : 'Simpan Pengaturan'}
         </motion.button>
+      </div>
+      </form>
+
+      <AnimatedSection delay={0.22}>
+        <form
+          onSubmit={handleSaveAdminCredentials}
+          className="rounded-[22px] border border-[#D9CCD7] bg-white p-6 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-[#423243]">
+                Keamanan Akun Login Admin / Guru
+              </h2>
+              <p className="mt-0.5 text-xs text-[#756276]">
+                Ubah username atau password yang digunakan untuk mengakses panel Admin & Guru.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#ECE4EB] px-3 py-1 text-xs font-semibold text-[#6D546E]">
+                <KeyRound className="h-3.5 w-3.5" />
+                Aktif: {adminSession.username}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAdminPasswords((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-full border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-1 text-xs font-medium text-[#574158] hover:bg-[#ECE4EB]"
+              >
+                {showAdminPasswords ? (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" />
+                    Sembunyikan
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" />
+                    Tampilkan
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="settings-admin-username"
+                className="mb-1 block text-xs font-semibold text-[#574158]"
+              >
+                Username Admin / Guru <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="settings-admin-username"
+                type="text"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                required
+                className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm text-[#423243] focus:border-[#6D546E] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-admin-current-pass"
+                className="mb-1 block text-xs font-semibold text-[#574158]"
+              >
+                Password Saat Ini <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="settings-admin-current-pass"
+                type={showAdminPasswords ? 'text' : 'password'}
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Masukkan password aktif saat ini"
+                required
+                className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm text-[#423243] focus:border-[#6D546E] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-admin-new-pass"
+                className="mb-1 block text-xs font-semibold text-[#574158]"
+              >
+                Password Baru (min. 6 karakter) <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="settings-admin-new-pass"
+                type={showAdminPasswords ? 'text' : 'password'}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Minimal 6 karakter"
+                required
+                className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm text-[#423243] focus:border-[#6D546E] focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-admin-confirm-pass"
+                className="mb-1 block text-xs font-semibold text-[#574158]"
+              >
+                Konfirmasi Password Baru <span className="text-red-500">*</span>
+              </label>
+              <input
+                id="settings-admin-confirm-pass"
+                type={showAdminPasswords ? 'text' : 'password'}
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                placeholder="Ulangi password baru"
+                required
+                className="w-full rounded-xl border border-[#D5C6D3] bg-[#FAF8F5] px-3 py-2 text-sm text-[#423243] focus:border-[#6D546E] focus:bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end border-t border-[#E5DAE4] pt-4">
+            <button
+              type="submit"
+              disabled={savingCredentials}
+              className="inline-flex items-center justify-center gap-2 rounded-full border border-[#6D546E] bg-white px-5 py-2 text-xs font-semibold text-[#6D546E] hover:bg-[#ECE4EB] disabled:opacity-50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {savingCredentials ? 'Memperbarui...' : 'Perbarui Username & Password'}
+            </button>
+          </div>
+        </form>
+      </AnimatedSection>
+
+      <div className="flex justify-start pt-1">
+        <button
+          type="button"
+          onClick={() => setResetConfirmOpen(true)}
+          className="inline-flex items-center justify-center gap-2 rounded-full border border-red-200 bg-white px-5 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50"
+        >
+          <RotateCcw className="h-4 w-4" />
+          Reset dari Awal
+        </button>
       </div>
 
       <ConfirmModal
@@ -664,6 +852,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         }}
         onCancel={() => setResetConfirmOpen(false)}
       />
-    </form>
+    </div>
   );
 };

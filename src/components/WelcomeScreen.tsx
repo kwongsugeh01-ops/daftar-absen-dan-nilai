@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, Check, GraduationCap, MapPin, School, Upload } from 'lucide-react';
-import { completeOnboardingSetup, restoreFullBackup } from '../db/database';
+import { completeOnboardingSetup, restoreOnboardingBackup } from '../db/database';
 import type { AppSettings, SchoolLevel } from '../types/academic';
 import { parseBackupJSONFile } from '../utils/exporters';
 
@@ -103,7 +103,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setSubmitting(true);
     try {
       const payload = await parseBackupJSONFile(file);
-      await restoreFullBackup(payload);
+      await restoreOnboardingBackup(payload);
       onNotify(
         'success',
         `Data sekolah "${payload.settings?.schoolName || 'SIAS'}" berhasil dipulihkan.`
