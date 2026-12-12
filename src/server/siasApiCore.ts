@@ -304,22 +304,46 @@ export async function ensureSchema(db: D1Database, useExec: boolean): Promise<vo
     await db.batch(DDL_QUERIES.map((q) => db.prepare(q)));
   }
 
-  const alterColumns = [
-    'ALTER TABLE settings ADD COLUMN activeSchoolId INTEGER DEFAULT NULL',
-    'ALTER TABLE settings ADD COLUMN parentPortalEnabled INTEGER NOT NULL DEFAULT 1',
-    'ALTER TABLE settings ADD COLUMN autoSyncParentLeave INTEGER NOT NULL DEFAULT 1',
-    "ALTER TABLE settings ADD COLUMN parentAccessCode TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE settings ADD COLUMN adminUsername TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE settings ADD COLUMN adminPasswordHash TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE attendance ADD COLUMN source TEXT NOT NULL DEFAULT 'guru'",
-    'ALTER TABLE attendance ADD COLUMN parentLeaveId INTEGER DEFAULT NULL',
-  ];
-  for (const sql of alterColumns) {
-    try {
-      await db.prepare(sql).run();
-    } catch {
-      // Ignore if column already exists
+  try {
+    const [settingsColsRes, attendanceColsRes] = await Promise.all([
+      db.prepare('PRAGMA table_info(settings)').all<{ name: string }>(),
+      db.prepare('PRAGMA table_info(attendance)').all<{ name: string }>(),
+    ]);
+
+    const settingsCols = new Set((settingsColsRes.results ?? []).map((c) => c.name));
+    const attendanceCols = new Set((attendanceColsRes.results ?? []).map((c) => c.name));
+
+    const missingAlters: string[] = [];
+    if (!settingsCols.has('activeSchoolId')) {
+      missingAlters.push('ALTER TABLE settings ADD COLUMN activeSchoolId INTEGER DEFAULT NULL');
     }
+    if (!settingsCols.has('parentPortalEnabled')) {
+      missingAlters.push('ALTER TABLE settings ADD COLUMN parentPortalEnabled INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!settingsCols.has('autoSyncParentLeave')) {
+      missingAlters.push('ALTER TABLE settings ADD COLUMN autoSyncParentLeave INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!settingsCols.has('parentAccessCode')) {
+      missingAlters.push("ALTER TABLE settings ADD COLUMN parentAccessCode TEXT NOT NULL DEFAULT ''");
+    }
+    if (!settingsCols.has('adminUsername')) {
+      missingAlters.push("ALTER TABLE settings ADD COLUMN adminUsername TEXT NOT NULL DEFAULT ''");
+    }
+    if (!settingsCols.has('adminPasswordHash')) {
+      missingAlters.push("ALTER TABLE settings ADD COLUMN adminPasswordHash TEXT NOT NULL DEFAULT ''");
+    }
+    if (!attendanceCols.has('source')) {
+      missingAlters.push("ALTER TABLE attendance ADD COLUMN source TEXT NOT NULL DEFAULT 'guru'");
+    }
+    if (!attendanceCols.has('parentLeaveId')) {
+      missingAlters.push('ALTER TABLE attendance ADD COLUMN parentLeaveId INTEGER DEFAULT NULL');
+    }
+
+    if (missingAlters.length > 0) {
+      await Promise.allSettled(missingAlters.map((sql) => db.prepare(sql).run()));
+    }
+  } catch {
+    // Non-fatal if PRAGMA / ALTER fails
   }
 
   // Ensure existing registered school in settings is synced into sekolah table and linked via activeSchoolId

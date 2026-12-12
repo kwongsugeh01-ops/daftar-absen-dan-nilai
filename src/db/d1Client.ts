@@ -77,15 +77,13 @@ export interface ParentPortalPayload {
   parentLeaves: ParentLeaveRequest[];
 }
 
-export async function checkD1Status(): Promise<boolean> {
-  if (typeof window === 'undefined') {
-    currentStorageMode = 'indexeddb';
-    currentD1ConnectionMode = 'none';
-    return false;
-  }
-
+async function probeHealthOnce(): Promise<{
+  bound: boolean;
+  mode: D1ConnectionMode;
+  transientError: boolean;
+}> {
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 4000);
+  const timer = window.setTimeout(() => controller.abort(), 10000);
 
   try {
     const res = await fetch('/api/health', {
@@ -94,27 +92,46 @@ export async function checkD1Status(): Promise<boolean> {
       signal: controller.signal,
     });
     const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) {
-      currentStorageMode = 'indexeddb';
-      currentD1ConnectionMode = 'none';
-      return false;
+    if (!contentType.includes('application/json')) {
+      return { bound: false, mode: 'none', transientError: false };
     }
     const payload = (await res.json()) as HealthResponse;
-    if (payload?.ok === true && payload?.bound === true) {
-      currentStorageMode = 'd1';
-      currentD1ConnectionMode = payload.mode ?? 'binding';
-      return true;
+    if (res.ok && payload?.ok === true && payload?.bound === true) {
+      return { bound: true, mode: payload.mode ?? 'binding', transientError: false };
     }
-    currentStorageMode = 'indexeddb';
-    currentD1ConnectionMode = 'none';
-    return false;
+    if (payload?.mode === 'none' || payload?.bound === false) {
+      return { bound: false, mode: 'none', transientError: res.status >= 500 };
+    }
+    return { bound: false, mode: 'none', transientError: res.status >= 500 };
   } catch {
-    currentStorageMode = 'indexeddb';
-    currentD1ConnectionMode = 'none';
-    return false;
+    return { bound: false, mode: 'none', transientError: true };
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+export async function checkD1Status(): Promise<boolean> {
+  if (typeof window === 'undefined') {
+    currentStorageMode = 'indexeddb';
+    currentD1ConnectionMode = 'none';
+    return false;
+  }
+
+  let probe = await probeHealthOnce();
+  if (!probe.bound && probe.transientError) {
+    await new Promise((resolve) => window.setTimeout(resolve, 600));
+    probe = await probeHealthOnce();
+  }
+
+  if (probe.bound) {
+    currentStorageMode = 'd1';
+    currentD1ConnectionMode = probe.mode;
+    return true;
+  }
+
+  currentStorageMode = 'indexeddb';
+  currentD1ConnectionMode = 'none';
+  return false;
 }
 
 async function apiJson<T>(

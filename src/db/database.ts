@@ -268,6 +268,18 @@ export async function initAppStartup(): Promise<{
   const d1Available = await checkD1Status();
   if (d1Available) {
     const publicInfo = await fetchPublicSchoolInfo();
+    if (!publicInfo.onboardingCompleted) {
+      await clearLocalWorkspaceCache().catch(() => {});
+    } else {
+      const cached = await db.settings.get('main').catch(() => undefined);
+      if (
+        cached &&
+        (cached.schoolName !== publicInfo.schoolName ||
+          cached.schoolLevel !== publicInfo.schoolLevel)
+      ) {
+        await clearLocalWorkspaceCache().catch(() => {});
+      }
+    }
     return { d1Available: true, publicInfo };
   }
 
