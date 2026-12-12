@@ -30,11 +30,10 @@ import {
   saveActivePage,
   saveSidebarCollapsed,
 } from './utils/preferences';
-import { AdminLoginScreen } from './components/AdminLoginScreen';
 import { Layout } from './components/Layout';
 import { ParentPortalStandalone } from './components/ParentPortalStandalone';
 import { ToastContainer, type ToastItem } from './components/Toast';
-import { WelcomeScreen } from './components/WelcomeScreen';
+import { WelcomeScreen, type WelcomeStep } from './components/WelcomeScreen';
 import { DashboardPage } from './pages/DashboardPage';
 import { ClassesPage } from './pages/ClassesPage';
 import { StudentsPage } from './pages/StudentsPage';
@@ -76,6 +75,7 @@ export default function App() {
   );
 
   const [publicInfo, setPublicInfo] = useState<PublicSchoolInfo>(DEFAULT_PUBLIC_INFO);
+  const [welcomeInitialStep, setWelcomeInitialStep] = useState<WelcomeStep>(1);
   const [adminSession, setAdminSession] = useState<AdminAuthSession | null>(null);
   const [parentSession, setParentSession] = useState<ParentAuthSession | null>(null);
   const [parentPortalData, setParentPortalData] = useState<ParentPortalPayload | null>(null);
@@ -100,6 +100,12 @@ export default function App() {
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const refreshPublicInfo = useCallback(async (): Promise<PublicSchoolInfo> => {
+    const startup = await initAppStartup();
+    setPublicInfo(startup.publicInfo);
+    return startup.publicInfo;
   }, []);
 
   useEffect(() => {
@@ -185,37 +191,11 @@ export default function App() {
     });
   };
 
-  const handleOnboardingCompleted = useCallback(
-    async (updated: AppSettings) => {
-      setSettings(updated);
-      setActivePage('dashboard');
-      saveActivePage('dashboard');
-      try {
-        const startup = await initAppStartup();
-        setPublicInfo(startup.publicInfo);
-      } catch {
-        setPublicInfo((prev) => ({
-          ...prev,
-          schoolName: updated.schoolName,
-          schoolLevel: updated.schoolLevel,
-          schoolAddress: updated.schoolAddress,
-          schoolLogo: updated.schoolLogo,
-          activeAcademicYear: updated.activeAcademicYear,
-          activeSemester: updated.activeSemester,
-          onboardingCompleted: true,
-        }));
-      }
-      notify(
-        'success',
-        `Profil ${updated.schoolName} tersimpan! Silakan buat akun login Admin / Guru.`
-      );
-    },
-    [notify]
-  );
-
   const handleAdminAuthenticated = useCallback(async (session: AdminAuthSession) => {
     const loadedSettings = await loadAdminWorkspaceData();
     setSettings(loadedSettings);
+    setActivePage('dashboard');
+    saveActivePage('dashboard');
     setAdminSession(session);
     setPublicInfo((prev) => ({
       ...prev,
@@ -246,14 +226,14 @@ export default function App() {
     setGrades([]);
     setParentLeaves([]);
     setSettings(DEFAULT_SETTINGS);
+    setWelcomeInitialStep(3);
     try {
-      const startup = await initAppStartup();
-      setPublicInfo(startup.publicInfo);
+      await refreshPublicInfo();
     } catch {
       // keep last known publicInfo
     }
     notify('info', 'Anda telah keluar dari sesi Admin / Guru.');
-  }, [notify]);
+  }, [notify, refreshPublicInfo]);
 
   const handleAdminSessionUpdated = useCallback((session: AdminAuthSession) => {
     setAdminSession(session);
@@ -276,6 +256,7 @@ export default function App() {
     setGrades([]);
     setParentLeaves([]);
     setPublicInfo(DEFAULT_PUBLIC_INFO);
+    setWelcomeInitialStep(1);
     setActivePage('dashboard');
     setSidebarCollapsed(false);
     setStandaloneParentMode(false);
@@ -313,6 +294,7 @@ export default function App() {
 
   const exitStandaloneParentPortal = useCallback(() => {
     setStandaloneParentMode(false);
+    setWelcomeInitialStep(3);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.delete('portal');
@@ -335,13 +317,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      {!publicInfo.onboardingCompleted ? (
-        <WelcomeScreen
-          initialSettings={settings}
-          onCompleted={handleOnboardingCompleted}
-          onNotify={notify}
-        />
-      ) : standaloneParentMode ? (
+      {standaloneParentMode && publicInfo.onboardingCompleted ? (
         <ParentPortalStandalone
           publicInfo={publicInfo}
           parentSession={parentSession}
@@ -353,9 +329,11 @@ export default function App() {
           onNotify={notify}
         />
       ) : !adminSession ? (
-        <AdminLoginScreen
+        <WelcomeScreen
           publicInfo={publicInfo}
+          initialStep={welcomeInitialStep}
           onAuthenticated={handleAdminAuthenticated}
+          onRefreshPublicInfo={refreshPublicInfo}
           onOpenParentPortal={openStandaloneParentPortal}
           onNotify={notify}
         />

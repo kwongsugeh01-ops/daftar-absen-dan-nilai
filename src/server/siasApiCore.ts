@@ -105,7 +105,24 @@ interface SettingsDbRow {
   parentAccessCode?: string;
   adminUsername?: string;
   adminPasswordHash?: string;
+  activeSchoolId?: number | null;
   updatedAt?: string;
+}
+
+interface SekolahDbRow {
+  id: number;
+  npsn: string;
+  namaSekolah: string;
+  jenjang: SchoolLevel;
+  alamat: string;
+  logo: string;
+  kepalaSekolah: string;
+  operator: string;
+  tahunAjaranAktif: string;
+  semesterAktif: SemesterType;
+  isActive: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 const VALID_LEVELS: SchoolLevel[] = ['PAUD', 'SD', 'SMP', 'SMA'];
@@ -117,6 +134,22 @@ const VALID_SEMESTERS: SemesterType[] = ['Ganjil', 'Genap'];
 const initializedDbs = new WeakSet<D1Database>();
 
 const DDL_QUERIES = [
+  `CREATE TABLE IF NOT EXISTS sekolah (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    npsn TEXT NOT NULL DEFAULT '',
+    namaSekolah TEXT NOT NULL,
+    jenjang TEXT NOT NULL CHECK (jenjang IN ('PAUD', 'SD', 'SMP', 'SMA')),
+    alamat TEXT NOT NULL DEFAULT '',
+    logo TEXT NOT NULL DEFAULT '',
+    kepalaSekolah TEXT NOT NULL DEFAULT '',
+    operator TEXT NOT NULL DEFAULT '',
+    tahunAjaranAktif TEXT NOT NULL DEFAULT '2025/2026',
+    semesterAktif TEXT NOT NULL DEFAULT 'Ganjil' CHECK (semesterAktif IN ('Ganjil', 'Genap')),
+    isActive INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    UNIQUE (namaSekolah, jenjang)
+  )`,
   `CREATE TABLE IF NOT EXISTS settings (
     id TEXT PRIMARY KEY DEFAULT 'main',
     schoolName TEXT NOT NULL DEFAULT '',
@@ -131,6 +164,7 @@ const DDL_QUERIES = [
     weightsJson TEXT NOT NULL DEFAULT '{"tugas":20,"harian":20,"praktik":20,"uts":20,"uas":20}',
     predicateRulesJson TEXT NOT NULL DEFAULT '[{"grade":"A","minScore":90,"label":"Sangat Baik"},{"grade":"B","minScore":80,"label":"Baik"},{"grade":"C","minScore":70,"label":"Cukup"},{"grade":"D","minScore":0,"label":"Perlu Bimbingan"}]',
     onboardingCompleted INTEGER NOT NULL DEFAULT 0,
+    activeSchoolId INTEGER DEFAULT NULL,
     parentPortalEnabled INTEGER NOT NULL DEFAULT 1,
     autoSyncParentLeave INTEGER NOT NULL DEFAULT 1,
     parentAccessCode TEXT NOT NULL DEFAULT '',
@@ -271,6 +305,7 @@ export async function ensureSchema(db: D1Database, useExec: boolean): Promise<vo
   }
 
   const alterColumns = [
+    'ALTER TABLE settings ADD COLUMN activeSchoolId INTEGER DEFAULT NULL',
     'ALTER TABLE settings ADD COLUMN parentPortalEnabled INTEGER NOT NULL DEFAULT 1',
     'ALTER TABLE settings ADD COLUMN autoSyncParentLeave INTEGER NOT NULL DEFAULT 1',
     "ALTER TABLE settings ADD COLUMN parentAccessCode TEXT NOT NULL DEFAULT ''",
@@ -285,6 +320,113 @@ export async function ensureSchema(db: D1Database, useExec: boolean): Promise<vo
     } catch {
       // Ignore if column already exists
     }
+  }
+
+  // Ensure existing registered school in settings is synced into sekolah table and linked via activeSchoolId
+  try {
+    const settingsRow = await db
+      .prepare('SELECT * FROM settings WHERE id = ?')
+      .bind('main')
+      .first<SettingsDbRow>();
+
+    if (
+      settingsRow &&
+      Boolean(settingsRow.onboardingCompleted) &&
+      Boolean((settingsRow.schoolName ?? '').trim())
+    ) {
+      const cleanName = settingsRow.schoolName.trim();
+      const cleanLevel: SchoolLevel = VALID_LEVELS.includes(settingsRow.schoolLevel as SchoolLevel)
+        ? (settingsRow.schoolLevel as SchoolLevel)
+        : 'SD';
+      const linkedSekolah = settingsRow.activeSchoolId
+        ? await db
+            .prepare('SELECT id, namaSekolah, jenjang, updatedAt FROM sekolah WHERE id = ?')
+            .bind(settingsRow.activeSchoolId)
+            .first<{ id: number; namaSekolah: string; jenjang: string; updatedAt: string }>()
+        : null;
+
+      const isMissingLink = !linkedSekolah;
+      const isSettingsNewerMismatch =
+        Boolean(linkedSekolah) &&
+        (linkedSekolah!.namaSekolah !== cleanName || linkedSekolah!.jenjang !== cleanLevel) &&
+        (!linkedSekolah!.updatedAt || (settingsRow.updatedAt ?? '') >= linkedSekolah!.updatedAt);
+
+      if (isMissingLink || isSettingsNewerMismatch) {
+        const cleanSemester: SemesterType =
+          settingsRow.activeSemester === 'Genap' ? 'Genap' : 'Ganjil';
+        const now = settingsRow.updatedAt || new Date().toISOString();
+
+        const existingSekolah = await db
+          .prepare('SELECT id FROM sekolah WHERE namaSekolah = ? AND jenjang = ?')
+          .bind(cleanName, cleanLevel)
+          .first<{ id: number }>();
+
+        let targetSchoolId = existingSekolah?.id ?? null;
+
+        await db.prepare('UPDATE sekolah SET isActive = 0').run();
+
+        if (targetSchoolId) {
+          await db
+            .prepare(
+              `UPDATE sekolah SET
+                alamat = ?, logo = ?, kepalaSekolah = ?, operator = ?,
+                tahunAjaranAktif = ?, semesterAktif = ?, isActive = 1, updatedAt = ?
+               WHERE id = ?`
+            )
+            .bind(
+              settingsRow.schoolAddress ?? '',
+              settingsRow.schoolLogo ?? '',
+              settingsRow.principalName ?? '',
+              settingsRow.operatorName ?? '',
+              settingsRow.activeAcademicYear || '2025/2026',
+              cleanSemester,
+              now,
+              targetSchoolId
+            )
+            .run();
+        } else {
+          const insertRes = await db
+            .prepare(
+              `INSERT INTO sekolah (
+                npsn, namaSekolah, jenjang, alamat, logo,
+                kepalaSekolah, operator, tahunAjaranAktif, semesterAktif,
+                isActive, createdAt, updatedAt
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+            )
+            .bind(
+              '',
+              cleanName,
+              cleanLevel,
+              settingsRow.schoolAddress ?? '',
+              settingsRow.schoolLogo ?? '',
+              settingsRow.principalName ?? '',
+              settingsRow.operatorName ?? '',
+              settingsRow.activeAcademicYear || '2025/2026',
+              cleanSemester,
+              now,
+              now
+            )
+            .run();
+          targetSchoolId = insertRes.meta.last_row_id ?? null;
+          if (!targetSchoolId) {
+            const createdRow = await db
+              .prepare('SELECT id FROM sekolah WHERE namaSekolah = ? AND jenjang = ?')
+              .bind(cleanName, cleanLevel)
+              .first<{ id: number }>();
+            targetSchoolId = createdRow?.id ?? null;
+          }
+        }
+
+        if (targetSchoolId) {
+          await db
+            .prepare('UPDATE settings SET activeSchoolId = ? WHERE id = ?')
+            .bind(targetSchoolId, 'main')
+            .run();
+        }
+      }
+    }
+  } catch {
+    // Non-fatal if migration backfill fails
   }
 
   initializedDbs.add(db);
@@ -306,34 +448,46 @@ export async function getReadyD1(env: CloudflareEnv): Promise<{
   return { db, source };
 }
 
-function mapSettingsRow(row: SettingsDbRow | null, env?: CloudflareEnv): AppSettings {
+function mapSettingsRow(
+  row: SettingsDbRow | null,
+  env?: CloudflareEnv,
+  sekolahRow?: SekolahDbRow | null
+): AppSettings {
   const hasEnvPasscode = Boolean((env?.ADMIN_PASSCODE ?? '').trim());
-  if (!row) {
+  if (!row && !sekolahRow) {
     return {
       ...DEFAULT_D1_SETTINGS,
       adminConfigured: hasEnvPasscode,
     };
   }
-  const parsedLevel = VALID_LEVELS.includes(row.schoolLevel as SchoolLevel)
-    ? (row.schoolLevel as SchoolLevel)
+
+  const rawLevel = sekolahRow?.jenjang ?? row?.schoolLevel ?? null;
+  const parsedLevel = VALID_LEVELS.includes(rawLevel as SchoolLevel)
+    ? (rawLevel as SchoolLevel)
     : undefined;
-  const parsedSemester: SemesterType = row.activeSemester === 'Genap' ? 'Genap' : 'Ganjil';
-  const subjects = safeJsonParse<string[]>(row.subjectsJson, DEFAULT_D1_SUBJECTS);
-  const weights = safeJsonParse<GradeWeights>(row.weightsJson, DEFAULT_D1_WEIGHTS);
+  const rawSemester = sekolahRow?.semesterAktif ?? row?.activeSemester ?? 'Ganjil';
+  const parsedSemester: SemesterType = rawSemester === 'Genap' ? 'Genap' : 'Ganjil';
+  const subjects = safeJsonParse<string[]>(row?.subjectsJson, DEFAULT_D1_SUBJECTS);
+  const weights = safeJsonParse<GradeWeights>(row?.weightsJson, DEFAULT_D1_WEIGHTS);
   const predicateRules = safeJsonParse<PredicateRule[]>(
-    row.predicateRulesJson,
+    row?.predicateRulesJson,
     DEFAULT_D1_PREDICATES
   );
 
+  const isOnboarded = sekolahRow
+    ? Boolean(sekolahRow.isActive)
+    : Boolean(row?.onboardingCompleted);
+
   return {
     id: 'main',
-    schoolName: row.schoolName ?? '',
+    schoolName: sekolahRow ? sekolahRow.namaSekolah : (row?.schoolName ?? ''),
     schoolLevel: parsedLevel,
-    schoolAddress: row.schoolAddress ?? '',
-    schoolLogo: row.schoolLogo ?? '',
-    principalName: row.principalName ?? '',
-    operatorName: row.operatorName ?? '',
-    activeAcademicYear: row.activeAcademicYear || '2025/2026',
+    schoolAddress: sekolahRow ? sekolahRow.alamat : (row?.schoolAddress ?? ''),
+    schoolLogo: sekolahRow ? sekolahRow.logo : (row?.schoolLogo ?? ''),
+    principalName: sekolahRow ? sekolahRow.kepalaSekolah : (row?.principalName ?? ''),
+    operatorName: sekolahRow ? sekolahRow.operator : (row?.operatorName ?? ''),
+    activeAcademicYear:
+      (sekolahRow ? sekolahRow.tahunAjaranAktif : row?.activeAcademicYear) || '2025/2026',
     activeSemester: parsedSemester,
     subjects: Array.isArray(subjects) && subjects.length > 0 ? subjects : DEFAULT_D1_SUBJECTS,
     weights: weights ?? DEFAULT_D1_WEIGHTS,
@@ -341,15 +495,138 @@ function mapSettingsRow(row: SettingsDbRow | null, env?: CloudflareEnv): AppSett
       Array.isArray(predicateRules) && predicateRules.length > 0
         ? predicateRules
         : DEFAULT_D1_PREDICATES,
-    onboardingCompleted: Boolean(row.onboardingCompleted),
+    onboardingCompleted: isOnboarded,
     parentPortalEnabled:
-      row.parentPortalEnabled === undefined ? true : Boolean(row.parentPortalEnabled),
+      row?.parentPortalEnabled === undefined ? true : Boolean(row.parentPortalEnabled),
     autoSyncParentLeave:
-      row.autoSyncParentLeave === undefined ? true : Boolean(row.autoSyncParentLeave),
-    parentAccessCode: row.parentAccessCode ?? '',
-    adminUsername: row.adminUsername ?? '',
-    adminConfigured: hasEnvPasscode || Boolean((row.adminPasswordHash ?? '').trim()),
+      row?.autoSyncParentLeave === undefined ? true : Boolean(row.autoSyncParentLeave),
+    parentAccessCode: row?.parentAccessCode ?? '',
+    adminUsername: row?.adminUsername ?? '',
+    adminConfigured: hasEnvPasscode || Boolean((row?.adminPasswordHash ?? '').trim()),
   };
+}
+
+async function syncSchoolToSekolahTable(
+  db: D1Database,
+  settings: AppSettings,
+  currentActiveSchoolId: number | null | undefined,
+  now: string
+): Promise<number | null> {
+  const cleanSchoolName = (settings.schoolName ?? '').trim();
+  const cleanLevel =
+    settings.schoolLevel && VALID_LEVELS.includes(settings.schoolLevel)
+      ? settings.schoolLevel
+      : null;
+
+  if (!settings.onboardingCompleted || !cleanSchoolName || !cleanLevel) {
+    await db.prepare('UPDATE sekolah SET isActive = 0').run();
+    return null;
+  }
+
+  const cleanAddress = (settings.schoolAddress ?? '').trim();
+  const cleanLogo = settings.schoolLogo ?? '';
+  const cleanPrincipal = (settings.principalName ?? '').trim();
+  const cleanOperator = (settings.operatorName ?? '').trim();
+  const cleanAcademicYear = (settings.activeAcademicYear ?? '2025/2026').trim() || '2025/2026';
+  const cleanSemester: SemesterType = settings.activeSemester === 'Genap' ? 'Genap' : 'Ganjil';
+
+  const matchingRow = await db
+    .prepare('SELECT id FROM sekolah WHERE namaSekolah = ? AND jenjang = ?')
+    .bind(cleanSchoolName, cleanLevel)
+    .first<{ id: number }>();
+
+  let targetId: number | null = null;
+
+  if (matchingRow && matchingRow.id) {
+    targetId = matchingRow.id;
+    await db
+      .prepare(
+        `UPDATE sekolah SET
+          alamat = ?, logo = ?, kepalaSekolah = ?, operator = ?,
+          tahunAjaranAktif = ?, semesterAktif = ?, isActive = 1, updatedAt = ?
+         WHERE id = ?`
+      )
+      .bind(
+        cleanAddress,
+        cleanLogo,
+        cleanPrincipal,
+        cleanOperator,
+        cleanAcademicYear,
+        cleanSemester,
+        now,
+        targetId
+      )
+      .run();
+  } else if (currentActiveSchoolId && Number.isInteger(currentActiveSchoolId)) {
+    const currentRow = await db
+      .prepare('SELECT id FROM sekolah WHERE id = ?')
+      .bind(currentActiveSchoolId)
+      .first<{ id: number }>();
+
+    if (currentRow) {
+      targetId = currentRow.id;
+      await db
+        .prepare(
+          `UPDATE sekolah SET
+            namaSekolah = ?, jenjang = ?, alamat = ?, logo = ?,
+            kepalaSekolah = ?, operator = ?, tahunAjaranAktif = ?,
+            semesterAktif = ?, isActive = 1, updatedAt = ?
+           WHERE id = ?`
+        )
+        .bind(
+          cleanSchoolName,
+          cleanLevel,
+          cleanAddress,
+          cleanLogo,
+          cleanPrincipal,
+          cleanOperator,
+          cleanAcademicYear,
+          cleanSemester,
+          now,
+          targetId
+        )
+        .run();
+    }
+  }
+
+  if (!targetId) {
+    const insertRes = await db
+      .prepare(
+        `INSERT INTO sekolah (
+          npsn, namaSekolah, jenjang, alamat, logo,
+          kepalaSekolah, operator, tahunAjaranAktif, semesterAktif,
+          isActive, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      )
+      .bind(
+        '',
+        cleanSchoolName,
+        cleanLevel,
+        cleanAddress,
+        cleanLogo,
+        cleanPrincipal,
+        cleanOperator,
+        cleanAcademicYear,
+        cleanSemester,
+        now,
+        now
+      )
+      .run();
+    targetId = insertRes.meta.last_row_id ?? null;
+    if (!targetId) {
+      const created = await db
+        .prepare('SELECT id FROM sekolah WHERE namaSekolah = ? AND jenjang = ?')
+        .bind(cleanSchoolName, cleanLevel)
+        .first<{ id: number }>();
+      targetId = created?.id ?? null;
+    }
+  }
+
+  if (targetId) {
+    await db.prepare('UPDATE sekolah SET isActive = 0 WHERE id != ?').bind(targetId).run();
+  }
+
+  return targetId;
 }
 
 async function upsertSettingsRow(
@@ -359,14 +636,20 @@ async function upsertSettingsRow(
   adminCredentials?: { adminUsername: string; adminPasswordHash: string }
 ): Promise<AppSettings> {
   const existingRow = await db
-    .prepare('SELECT adminUsername, adminPasswordHash FROM settings WHERE id = ?')
+    .prepare('SELECT adminUsername, adminPasswordHash, activeSchoolId FROM settings WHERE id = ?')
     .bind('main')
-    .first<{ adminUsername?: string; adminPasswordHash?: string }>();
+    .first<{ adminUsername?: string; adminPasswordHash?: string; activeSchoolId?: number | null }>();
 
+  const cleanSchoolName = (settings.schoolName ?? '').trim();
   const cleanLevel =
     settings.schoolLevel && VALID_LEVELS.includes(settings.schoolLevel)
       ? settings.schoolLevel
       : null;
+  const cleanSchoolAddress = (settings.schoolAddress ?? '').trim();
+  const cleanSchoolLogo = settings.schoolLogo ?? '';
+  const cleanPrincipalName = (settings.principalName ?? '').trim();
+  const cleanOperatorName = (settings.operatorName ?? '').trim();
+  const cleanAcademicYear = (settings.activeAcademicYear ?? '2025/2026').trim() || '2025/2026';
   const cleanSemester: SemesterType = settings.activeSemester === 'Genap' ? 'Genap' : 'Ganjil';
   const subjects =
     Array.isArray(settings.subjects) && settings.subjects.length > 0
@@ -391,15 +674,22 @@ async function upsertSettingsRow(
       : (existingRow?.adminPasswordHash ?? '');
   const now = new Date().toISOString();
 
+  const activeSchoolId = await syncSchoolToSekolahTable(
+    db,
+    settings,
+    existingRow?.activeSchoolId,
+    now
+  );
+
   await db
     .prepare(
       `INSERT INTO settings (
         id, schoolName, schoolLevel, schoolAddress, schoolLogo,
         principalName, operatorName, activeAcademicYear, activeSemester,
         subjectsJson, weightsJson, predicateRulesJson, onboardingCompleted,
-        parentPortalEnabled, autoSyncParentLeave, parentAccessCode,
+        activeSchoolId, parentPortalEnabled, autoSyncParentLeave, parentAccessCode,
         adminUsername, adminPasswordHash, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         schoolName = excluded.schoolName,
         schoolLevel = excluded.schoolLevel,
@@ -413,6 +703,7 @@ async function upsertSettingsRow(
         weightsJson = excluded.weightsJson,
         predicateRulesJson = excluded.predicateRulesJson,
         onboardingCompleted = excluded.onboardingCompleted,
+        activeSchoolId = excluded.activeSchoolId,
         parentPortalEnabled = excluded.parentPortalEnabled,
         autoSyncParentLeave = excluded.autoSyncParentLeave,
         parentAccessCode = excluded.parentAccessCode,
@@ -422,18 +713,19 @@ async function upsertSettingsRow(
     )
     .bind(
       'main',
-      (settings.schoolName ?? '').trim(),
+      cleanSchoolName,
       cleanLevel,
-      (settings.schoolAddress ?? '').trim(),
-      settings.schoolLogo ?? '',
-      (settings.principalName ?? '').trim(),
-      (settings.operatorName ?? '').trim(),
-      (settings.activeAcademicYear ?? '2025/2026').trim() || '2025/2026',
+      cleanSchoolAddress,
+      cleanSchoolLogo,
+      cleanPrincipalName,
+      cleanOperatorName,
+      cleanAcademicYear,
       cleanSemester,
       JSON.stringify(subjects),
       JSON.stringify(weights),
       JSON.stringify(predicateRules),
       onboardingFlag,
+      activeSchoolId,
       parentPortalFlag,
       autoSyncFlag,
       parentAccessCode,
@@ -443,30 +735,52 @@ async function upsertSettingsRow(
     )
     .run();
 
-  const row = await db
-    .prepare('SELECT * FROM settings WHERE id = ?')
-    .bind('main')
-    .first<SettingsDbRow>();
+  const [row, sekolahRow] = await Promise.all([
+    db.prepare('SELECT * FROM settings WHERE id = ?').bind('main').first<SettingsDbRow>(),
+    activeSchoolId
+      ? db.prepare('SELECT * FROM sekolah WHERE id = ?').bind(activeSchoolId).first<SekolahDbRow>()
+      : Promise.resolve(null),
+  ]);
 
-  return mapSettingsRow(row, env);
+  return mapSettingsRow(row, env, sekolahRow);
 }
 
-async function readOrInitSettingsRow(db: D1Database): Promise<SettingsDbRow | null> {
-  const existing = await db
+async function readOrInitSchoolAndSettingsRows(db: D1Database): Promise<{
+  settingsRow: SettingsDbRow | null;
+  sekolahRow: SekolahDbRow | null;
+}> {
+  let settingsRow = await db
     .prepare('SELECT * FROM settings WHERE id = ?')
     .bind('main')
     .first<SettingsDbRow>();
-  if (existing) return existing;
-  await upsertSettingsRow(db, DEFAULT_D1_SETTINGS);
-  return db
-    .prepare('SELECT * FROM settings WHERE id = ?')
-    .bind('main')
-    .first<SettingsDbRow>();
+
+  if (!settingsRow) {
+    await upsertSettingsRow(db, DEFAULT_D1_SETTINGS);
+    settingsRow = await db
+      .prepare('SELECT * FROM settings WHERE id = ?')
+      .bind('main')
+      .first<SettingsDbRow>();
+  }
+
+  let sekolahRow: SekolahDbRow | null = null;
+  if (settingsRow?.activeSchoolId) {
+    sekolahRow = await db
+      .prepare('SELECT * FROM sekolah WHERE id = ?')
+      .bind(settingsRow.activeSchoolId)
+      .first<SekolahDbRow>();
+  }
+  if (!sekolahRow && settingsRow?.onboardingCompleted) {
+    sekolahRow = await db
+      .prepare('SELECT * FROM sekolah WHERE isActive = 1 ORDER BY id DESC LIMIT 1')
+      .first<SekolahDbRow>();
+  }
+
+  return { settingsRow, sekolahRow };
 }
 
 async function readOrInitSettings(db: D1Database, env?: CloudflareEnv): Promise<AppSettings> {
-  const row = await readOrInitSettingsRow(db);
-  return mapSettingsRow(row, env);
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  return mapSettingsRow(settingsRow, env, sekolahRow);
 }
 
 export async function handleHealth(env: CloudflareEnv): Promise<{
@@ -1431,13 +1745,17 @@ export async function handleRestoreBackup(
   ]);
 
   if (payload.settings) {
-    await upsertSettingsRow(db, {
-      ...DEFAULT_D1_SETTINGS,
-      ...payload.settings,
-      id: 'main',
-      schoolLevel: payload.settings.schoolLevel ?? 'SMA',
-      onboardingCompleted: true,
-    });
+    await upsertSettingsRow(
+      db,
+      {
+        ...DEFAULT_D1_SETTINGS,
+        ...payload.settings,
+        id: 'main',
+        schoolLevel: payload.settings.schoolLevel ?? 'SMA',
+        onboardingCompleted: true,
+      },
+      env
+    );
   }
 
   const now = new Date().toISOString();
@@ -1983,8 +2301,8 @@ export async function requireAdminOrParentAuth(
 
 export async function handleGetPublicSchool(env: CloudflareEnv) {
   const { db } = await getReadyD1(env);
-  const row = await readOrInitSettingsRow(db);
-  const mapped = mapSettingsRow(row, env);
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  const mapped = mapSettingsRow(settingsRow, env, sekolahRow);
   const info: PublicSchoolInfo = {
     schoolName: mapped.schoolName,
     schoolLevel: mapped.schoolLevel,
@@ -2012,8 +2330,9 @@ export async function handleOnboardingSetup(
   }
 ) {
   const { db } = await getReadyD1(env);
-  const existingRow = await readOrInitSettingsRow(db);
-  if (existingRow && Boolean(existingRow.onboardingCompleted)) {
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  const current = mapSettingsRow(settingsRow, env, sekolahRow);
+  if (current.onboardingCompleted) {
     throw new ApiHttpError(
       'Data sekolah sudah terdaftar. Silakan login sebagai Admin / Guru.',
       403
@@ -2032,7 +2351,7 @@ export async function handleOnboardingSetup(
   const saved = await upsertSettingsRow(
     db,
     {
-      ...mapSettingsRow(existingRow, env),
+      ...current,
       schoolName,
       schoolLevel,
       schoolAddress,
@@ -2053,8 +2372,9 @@ export async function handleOnboardingRestore(
   payload: Partial<BackupPayload>
 ) {
   const { db } = await getReadyD1(env);
-  const existingRow = await readOrInitSettingsRow(db);
-  if (existingRow && Boolean(existingRow.onboardingCompleted)) {
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  const current = mapSettingsRow(settingsRow, env, sekolahRow);
+  if (current.onboardingCompleted) {
     throw new ApiHttpError(
       'Data sekolah sudah terdaftar. Login sebagai Admin / Guru untuk memulihkan backup.',
       403
@@ -2068,8 +2388,9 @@ export async function handleClaimAdmin(
   body: { username?: string; password?: string }
 ) {
   const { db } = await getReadyD1(env);
-  const existingRow = await readOrInitSettingsRow(db);
-  if (!existingRow || !Boolean(existingRow.onboardingCompleted)) {
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  const current = mapSettingsRow(settingsRow, env, sekolahRow);
+  if (!current.onboardingCompleted) {
     throw new ApiHttpError('Daftarkan data sekolah terlebih dahulu.', 400);
   }
 
@@ -2080,7 +2401,7 @@ export async function handleClaimAdmin(
       403
     );
   }
-  if ((existingRow.adminPasswordHash ?? '').trim()) {
+  if ((settingsRow?.adminPasswordHash ?? '').trim()) {
     throw new ApiHttpError(
       'Akun login Admin / Guru sudah dibuat sebelumnya. Silakan login menggunakan username dan password.',
       409
@@ -2130,8 +2451,9 @@ export async function handleAdminLogin(
   body: { username?: string; password?: string }
 ) {
   const { db } = await getReadyD1(env);
-  const row = await readOrInitSettingsRow(db);
-  if (!row || !Boolean(row.onboardingCompleted)) {
+  const { settingsRow, sekolahRow } = await readOrInitSchoolAndSettingsRows(db);
+  const current = mapSettingsRow(settingsRow, env, sekolahRow);
+  if (!current.onboardingCompleted) {
     throw new ApiHttpError('Data sekolah belum terdaftar.', 400);
   }
 
@@ -2142,25 +2464,29 @@ export async function handleAdminLogin(
   }
 
   const envPasscode = (env.ADMIN_PASSCODE ?? '').trim();
-  let authenticatedUsername = username || row.adminUsername || 'admin';
+  let authenticatedUsername = username || settingsRow?.adminUsername || 'admin';
 
   if (envPasscode) {
     const ok = await constantTimeEqualStrings(password, envPasscode);
     if (!ok) {
       throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
     }
-    if (row.adminUsername && username && row.adminUsername.toLowerCase() !== username.toLowerCase()) {
+    if (
+      settingsRow?.adminUsername &&
+      username &&
+      settingsRow.adminUsername.toLowerCase() !== username.toLowerCase()
+    ) {
       throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
     }
   } else {
-    const storedHash = (row.adminPasswordHash ?? '').trim();
+    const storedHash = (settingsRow?.adminPasswordHash ?? '').trim();
     if (!storedHash) {
       throw new ApiHttpError(
         'Akun Admin / Guru belum dibuat. Silakan buat akun terlebih dahulu.',
         403
       );
     }
-    const storedUser = (row.adminUsername ?? '').trim() || 'admin';
+    const storedUser = (settingsRow?.adminUsername ?? '').trim() || 'admin';
     if (!username || username.toLowerCase() !== storedUser.toLowerCase()) {
       throw new ApiHttpError('Username atau password Admin / Guru tidak sesuai.', 401);
     }
@@ -2193,7 +2519,7 @@ export async function handleChangeAdminCredentials(
 ) {
   await requireAdminAuth(env, authHeader);
   const { db } = await getReadyD1(env);
-  const row = await readOrInitSettingsRow(db);
+  const { settingsRow: row } = await readOrInitSchoolAndSettingsRows(db);
   if (!row) {
     throw new ApiHttpError('Pengaturan sekolah tidak ditemukan.', 404);
   }
