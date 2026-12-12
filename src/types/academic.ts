@@ -12,6 +12,7 @@ export type NavigationPage =
   | 'classes'
   | 'attendance'
   | 'attendance-recap'
+  | 'parent-portal'
   | 'grades'
   | 'report-card'
   | 'settings'
@@ -41,6 +42,8 @@ export interface Student {
   createdAt: string;
 }
 
+export type AttendanceSource = 'guru' | 'wali-murid';
+
 export interface AttendanceRecord {
   id?: number;
   date: string; // YYYY-MM-DD
@@ -48,7 +51,36 @@ export interface AttendanceRecord {
   studentId: number;
   status: AttendanceStatus;
   notes: string;
+  source?: AttendanceSource;
+  parentLeaveId?: number;
   updatedAt: string;
+}
+
+export type ParentLeaveStatus = Exclude<AttendanceStatus, 'Hadir'>;
+
+export type ParentLeaveApprovalStatus = 'auto' | 'pending' | 'approved' | 'rejected';
+
+export interface ParentLeaveRequest {
+  id?: number;
+  studentId: number;
+  classId: number;
+  status: ParentLeaveStatus;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  reason: string;
+  parentName: string;
+  parentPhone: string;
+  approvalStatus: ParentLeaveApprovalStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ParentAuthSession {
+  studentId: number;
+  nis: string;
+  fullName: string;
+  classId: number;
+  loggedInAt: string;
 }
 
 export interface GradeRecord {
@@ -96,6 +128,9 @@ export interface AppSettings {
   weights: GradeWeights;
   predicateRules: PredicateRule[];
   onboardingCompleted?: boolean;
+  parentPortalEnabled?: boolean;
+  autoSyncParentLeave?: boolean;
+  parentAccessCode?: string;
 }
 
 export interface BackupPayload {
@@ -107,4 +142,5 @@ export interface BackupPayload {
   students: Student[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
+  parentLeaves?: ParentLeaveRequest[];
 }

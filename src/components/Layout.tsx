@@ -14,6 +14,7 @@ import {
   Menu,
   Search,
   Settings,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ interface LayoutProps {
   settings: AppSettings;
   students: Student[];
   classes: SchoolClass[];
+  pendingParentLeavesCount?: number;
   children: React.ReactNode;
 }
 
@@ -43,6 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'students', label: 'Data Siswa', icon: Users },
   { id: 'attendance', label: 'Absensi Harian', icon: CalendarCheck },
   { id: 'attendance-recap', label: 'Rekap Absensi', icon: BarChart3 },
+  { id: 'parent-portal', label: 'Portal Wali Murid', icon: UserCheck },
   { id: 'grades', label: 'Nilai Siswa', icon: Award },
   { id: 'report-card', label: 'Laporan Hasil Belajar', icon: FileSpreadsheet },
   { id: 'settings', label: 'Pengaturan Aplikasi', icon: Settings },
@@ -55,6 +58,7 @@ const PAGE_TITLES: Record<NavigationPage, string> = {
   students: 'Manajemen Data Siswa',
   attendance: 'Absensi Harian Siswa',
   'attendance-recap': 'Rekapitulasi Absensi',
+  'parent-portal': 'Portal Wali Murid',
   grades: 'Pengelolaan Nilai Siswa',
   'report-card': 'Laporan Hasil Belajar (Rapor)',
   settings: 'Pengaturan Aplikasi',
@@ -69,6 +73,7 @@ export const Layout: React.FC<LayoutProps> = ({
   settings,
   students,
   classes,
+  pendingParentLeavesCount = 0,
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -233,7 +238,14 @@ export const Layout: React.FC<LayoutProps> = ({
                       }`}
                     />
                     {!collapsed && (
-                      <span className="relative z-10 truncate">{item.label}</span>
+                      <span className="relative z-10 flex flex-1 items-center justify-between gap-2 truncate">
+                        <span className="truncate">{item.label}</span>
+                        {item.id === 'parent-portal' && pendingParentLeavesCount > 0 && (
+                          <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                            {pendingParentLeavesCount}
+                          </span>
+                        )}
+                      </span>
                     )}
                   </button>
                 </li>

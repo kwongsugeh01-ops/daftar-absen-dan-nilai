@@ -11,22 +11,27 @@ import {
   handleBulkStudents,
   handleCreateClass,
   handleCreateGrade,
+  handleCreateParentLeave,
   handleCreateStudent,
   handleDeleteAttendance,
   handleDeleteClass,
   handleDeleteGrade,
+  handleDeleteParentLeave,
   handleDeleteStudent,
   handleGetAttendance,
   handleGetClasses,
   handleGetGrades,
+  handleGetParentLeaves,
   handleGetSettings,
   handleGetStudents,
   handleHealth,
+  handleParentLogin,
   handlePutAttendance,
   handlePutSettings,
   handleRestoreBackup,
   handleUpdateClass,
   handleUpdateGrade,
+  handleUpdateParentLeaveApproval,
   handleUpdateStudent,
   handleWipeAll,
 } from './src/server/siasApiCore.ts';
@@ -268,6 +273,51 @@ async function startServer(): Promise<void> {
     try {
       const includeSettings = req.query.includeSettings === 'true';
       const data = await handleWipeAll(getNodeEnv(), includeSettings);
+      res.json(data);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/parent-auth/login', async (req: Request, res: Response) => {
+    try {
+      const data = await handleParentLogin(getNodeEnv(), req.body);
+      res.json(data);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.get('/api/parent-leaves', async (_req: Request, res: Response) => {
+    try {
+      const data = await handleGetParentLeaves(getNodeEnv());
+      res.json(data);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.post('/api/parent-leaves', async (req: Request, res: Response) => {
+    try {
+      const data = await handleCreateParentLeave(getNodeEnv(), req.body);
+      res.status(201).json(data);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.put('/api/parent-leaves/:id', async (req: Request, res: Response) => {
+    try {
+      const data = await handleUpdateParentLeaveApproval(getNodeEnv(), req.params.id, req.body);
+      res.json(data);
+    } catch (err) {
+      sendError(res, err);
+    }
+  });
+
+  app.delete('/api/parent-leaves/:id', async (req: Request, res: Response) => {
+    try {
+      const data = await handleDeleteParentLeave(getNodeEnv(), req.params.id);
       res.json(data);
     } catch (err) {
       sendError(res, err);

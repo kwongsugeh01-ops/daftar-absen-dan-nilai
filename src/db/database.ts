@@ -2,8 +2,13 @@ import Dexie, { type Table } from 'dexie';
 import type {
   AppSettings,
   AttendanceRecord,
+  AttendanceStatus,
   BackupPayload,
   GradeRecord,
+  ParentAuthSession,
+  ParentLeaveApprovalStatus,
+  ParentLeaveRequest,
+  ParentLeaveStatus,
   SchoolClass,
   SchoolLevel,
   Student,
@@ -19,13 +24,17 @@ import {
   d1DeleteAttendance,
   d1DeleteClass,
   d1DeleteGrade,
+  d1DeleteParentLeave,
   d1DeleteStudent,
+  d1LoginParent,
   d1ResetAll,
   d1RestoreBackup,
   d1SaveAttendance,
   d1SaveSettings,
+  d1SubmitParentLeave,
   d1UpdateClass,
   d1UpdateGrade,
+  d1UpdateParentLeaveApproval,
   d1UpdateStudent,
   fetchD1Bootstrap,
   isD1Active,
@@ -105,6 +114,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     { grade: 'D', minScore: 0, label: 'Perlu Bimbingan' },
   ],
   onboardingCompleted: false,
+  parentPortalEnabled: true,
+  autoSyncParentLeave: true,
+  parentAccessCode: '',
 };
 
 class SIASDatabase extends Dexie {
@@ -113,6 +125,7 @@ class SIASDatabase extends Dexie {
   attendance!: Table<AttendanceRecord, number>;
   grades!: Table<GradeRecord, number>;
   settings!: Table<AppSettings, string>;
+  parentLeaves!: Table<ParentLeaveRequest, number>;
 
   constructor() {
     super('SIAS_Academic_DB');
@@ -122,6 +135,14 @@ class SIASDatabase extends Dexie {
       attendance: '++id, date, classId, studentId, status, &[date+classId+studentId]',
       grades: '++id, studentId, classId, subject, semester, academicYear, &[studentId+subject+semester+academicYear]',
       settings: 'id',
+    });
+    this.version(2).stores({
+      classes: '++id, name, academicYear, &[name+academicYear]',
+      students: '++id, &nis, nisn, fullName, classId, academicYear',
+      attendance: '++id, date, classId, studentId, status, &[date+classId+studentId]',
+      grades: '++id, studentId, classId, subject, semester, academicYear, &[studentId+subject+semester+academicYear]',
+      settings: 'id',
+      parentLeaves: '++id, studentId, classId, startDate, endDate, status, approvalStatus, createdAt',
     });
   }
 }
@@ -134,19 +155,24 @@ async function syncBootstrapToIndexedDB(payload: {
   students: Student[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
+  parentLeaves?: ParentLeaveRequest[];
 }): Promise<AppSettings> {
   const normalizedSettings: AppSettings = {
     ...DEFAULT_SETTINGS,
     ...payload.settings,
     id: 'main',
+    parentPortalEnabled: payload.settings?.parentPortalEnabled ?? true,
+    autoSyncParentLeave: payload.settings?.autoSyncParentLeave ?? true,
+    parentAccessCode: payload.settings?.parentAccessCode ?? '',
   };
 
   await db.transaction(
     'rw',
-    [db.classes, db.students, db.attendance, db.grades, db.settings],
+    [db.classes, db.students, db.attendance, db.grades, db.settings, db.parentLeaves],
     async () => {
       await db.grades.clear();
       await db.attendance.clear();
+      await db.parentLeaves.clear();
       await db.students.clear();
       await db.classes.clear();
       await db.settings.put(normalizedSettings);
@@ -162,6 +188,9 @@ async function syncBootstrapToIndexedDB(payload: {
       }
       if (payload.grades?.length) {
         await db.grades.bulkPut(payload.grades);
+      }
+      if (payload.parentLeaves?.length) {
+        await db.parentLeaves.bulkPut(payload.parentLeaves);
       }
     }
   );
@@ -192,6 +221,9 @@ export async function ensureAppSettings(): Promise<AppSettings> {
         schoolAddress: hasCustomSchool ? existing.schoolAddress : '',
         schoolLevel: hasCustomSchool ? existing.schoolLevel ?? 'SMA' : undefined,
         onboardingCompleted: hasCustomSchool,
+        parentPortalEnabled: existing.parentPortalEnabled ?? true,
+        autoSyncParentLeave: existing.autoSyncParentLeave ?? true,
+        parentAccessCode: existing.parentAccessCode ?? '',
       };
       await db.settings.put(upgraded);
       return upgraded;
@@ -199,6 +231,9 @@ export async function ensureAppSettings(): Promise<AppSettings> {
     return {
       ...DEFAULT_SETTINGS,
       ...existing,
+      parentPortalEnabled: existing.parentPortalEnabled ?? true,
+      autoSyncParentLeave: existing.autoSyncParentLeave ?? true,
+      parentAccessCode: existing.parentAccessCode ?? '',
     };
   }
   await db.settings.put(DEFAULT_SETTINGS);
@@ -388,11 +423,16 @@ export async function deleteStudentRecord(id: number): Promise<void> {
   if (isD1Active()) {
     await d1DeleteStudent(id);
   }
-  await db.transaction('rw', [db.students, db.attendance, db.grades], async () => {
-    await db.attendance.where('studentId').equals(id).delete();
-    await db.grades.where('studentId').equals(id).delete();
-    await db.students.delete(id);
-  });
+  await db.transaction(
+    'rw',
+    [db.students, db.attendance, db.grades, db.parentLeaves],
+    async () => {
+      await db.attendance.where('studentId').equals(id).delete();
+      await db.grades.where('studentId').equals(id).delete();
+      await db.parentLeaves.where('studentId').equals(id).delete();
+      await db.students.delete(id);
+    }
+  );
 }
 
 export async function saveAttendanceBatch(
@@ -471,12 +511,17 @@ export async function clearAllAcademicData(): Promise<void> {
   if (isD1Active()) {
     await d1ResetAll(false);
   }
-  await db.transaction('rw', [db.classes, db.students, db.attendance, db.grades], async () => {
-    await db.grades.clear();
-    await db.attendance.clear();
-    await db.students.clear();
-    await db.classes.clear();
-  });
+  await db.transaction(
+    'rw',
+    [db.classes, db.students, db.attendance, db.grades, db.parentLeaves],
+    async () => {
+      await db.grades.clear();
+      await db.attendance.clear();
+      await db.parentLeaves.clear();
+      await db.students.clear();
+      await db.classes.clear();
+    }
+  );
 }
 
 export async function resetEverythingIncludingSettings(): Promise<AppSettings> {
@@ -485,10 +530,11 @@ export async function resetEverythingIncludingSettings(): Promise<AppSettings> {
   }
   await db.transaction(
     'rw',
-    [db.classes, db.students, db.attendance, db.grades, db.settings],
+    [db.classes, db.students, db.attendance, db.grades, db.settings, db.parentLeaves],
     async () => {
       await db.grades.clear();
       await db.attendance.clear();
+      await db.parentLeaves.clear();
       await db.students.clear();
       await db.classes.clear();
       await db.settings.put(DEFAULT_SETTINGS);
@@ -508,10 +554,11 @@ export async function restoreFullBackup(payload: BackupPayload): Promise<void> {
 
   await db.transaction(
     'rw',
-    [db.classes, db.students, db.attendance, db.grades, db.settings],
+    [db.classes, db.students, db.attendance, db.grades, db.settings, db.parentLeaves],
     async () => {
       await db.grades.clear();
       await db.attendance.clear();
+      await db.parentLeaves.clear();
       await db.students.clear();
       await db.classes.clear();
 
@@ -522,6 +569,9 @@ export async function restoreFullBackup(payload: BackupPayload): Promise<void> {
           id: 'main',
           schoolLevel: payload.settings.schoolLevel ?? 'SMA',
           onboardingCompleted: true,
+          parentPortalEnabled: payload.settings.parentPortalEnabled ?? true,
+          autoSyncParentLeave: payload.settings.autoSyncParentLeave ?? true,
+          parentAccessCode: payload.settings.parentAccessCode ?? '',
         });
       }
       if (payload.classes?.length) {
@@ -536,6 +586,383 @@ export async function restoreFullBackup(payload: BackupPayload): Promise<void> {
       if (payload.grades?.length) {
         await db.grades.bulkPut(payload.grades);
       }
+      if (payload.parentLeaves?.length) {
+        await db.parentLeaves.bulkPut(payload.parentLeaves);
+      }
     }
   );
+}
+
+export function expandLeaveDates(startDate: string, endDate: string): string[] {
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return [];
+  }
+  const dates: string[] = [];
+  const cursor = new Date(start);
+  let guard = 0;
+  while (cursor <= end && guard < 60) {
+    const y = cursor.getFullYear();
+    const m = String(cursor.getMonth() + 1).padStart(2, '0');
+    const d = String(cursor.getDate()).padStart(2, '0');
+    dates.push(`${y}-${m}-${d}`);
+    cursor.setDate(cursor.getDate() + 1);
+    guard++;
+  }
+  return dates;
+}
+
+function formatParentLeaveNote(parentName: string, reason: string): string {
+  const cleanParent = parentName.trim();
+  const cleanReason = reason.trim();
+  return cleanParent ? `[Wali Murid: ${cleanParent}] ${cleanReason}` : `[Wali Murid] ${cleanReason}`;
+}
+
+function normalizePhoneDigitsLocal(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('62') && digits.length > 6) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function matchBirthDateLocal(storedDate: string, input: string): boolean {
+  const cleanStored = storedDate.trim();
+  const cleanInput = input.trim();
+  if (!cleanStored || !cleanInput) return false;
+  if (cleanStored === cleanInput) return true;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanStored);
+  if (!isoMatch) return false;
+  const [, yyyy, mm, dd] = isoMatch;
+  const variants = [
+    `${yyyy}-${mm}-${dd}`,
+    `${dd}-${mm}-${yyyy}`,
+    `${dd}/${mm}/${yyyy}`,
+    `${yyyy}/${mm}/${dd}`,
+    `${dd}${mm}${yyyy}`,
+    `${yyyy}${mm}${dd}`,
+  ];
+  return variants.includes(cleanInput);
+}
+
+function verifyLocalParentCredential(
+  student: Student,
+  credential: string,
+  parentAccessCode?: string
+): boolean {
+  const cleanCred = credential.trim();
+  if (!cleanCred) return false;
+
+  const cleanCode = (parentAccessCode ?? '').trim();
+  if (cleanCode && cleanCred === cleanCode) {
+    return true;
+  }
+
+  if (student.birthDate && matchBirthDateLocal(student.birthDate, cleanCred)) {
+    return true;
+  }
+
+  const storedPhone = normalizePhoneDigitsLocal(student.parentPhone ?? '');
+  const inputPhone = normalizePhoneDigitsLocal(cleanCred);
+  if (storedPhone.length >= 6 && inputPhone === storedPhone) {
+    return true;
+  }
+
+  const cleanNisn = (student.nisn ?? '').trim();
+  if (cleanNisn && cleanCred === cleanNisn) {
+    return true;
+  }
+
+  const hasStudentVerifier =
+    Boolean(student.birthDate?.trim()) || Boolean(storedPhone) || Boolean(cleanNisn);
+  if (!cleanCode && !hasStudentVerifier) {
+    return student.fullName.trim().toLowerCase() === cleanCred.toLowerCase();
+  }
+
+  return false;
+}
+
+export async function loginParentStudent(
+  nis: string,
+  credential: string
+): Promise<ParentAuthSession> {
+  const cleanNis = nis.trim();
+  const cleanCred = credential.trim();
+  if (!cleanNis || !cleanCred) {
+    throw new Error('NIS siswa dan kode verifikasi wajib diisi.');
+  }
+
+  if (isD1Active()) {
+    return d1LoginParent(cleanNis, cleanCred);
+  }
+
+  const settings = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  if (settings.parentPortalEnabled === false) {
+    throw new Error('Fitur Portal Wali Murid sedang dinonaktifkan oleh sekolah.');
+  }
+
+  const allStudents = await db.students.toArray();
+  const student = allStudents.find(
+    (s) => s.nis.trim().toLowerCase() === cleanNis.toLowerCase()
+  );
+
+  if (!student || !student.id) {
+    throw new Error('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.');
+  }
+
+  const valid = verifyLocalParentCredential(student, cleanCred, settings.parentAccessCode);
+  if (!valid) {
+    throw new Error('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.');
+  }
+
+  return {
+    studentId: student.id,
+    nis: student.nis,
+    fullName: student.fullName,
+    classId: student.classId,
+    loggedInAt: new Date().toISOString(),
+  };
+}
+
+export async function toggleParentPortalSettings(patch: {
+  parentPortalEnabled?: boolean;
+  autoSyncParentLeave?: boolean;
+  parentAccessCode?: string;
+}): Promise<AppSettings> {
+  const current = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  const updated: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...current,
+    id: 'main',
+    ...patch,
+  };
+
+  if (isD1Active()) {
+    const saved = await d1SaveSettings(updated);
+    await db.settings.put(saved);
+    return saved;
+  }
+
+  await db.settings.put(updated);
+  return updated;
+}
+
+export async function submitParentLeaveRequest(input: {
+  studentId: number;
+  classId: number;
+  status: AttendanceStatus;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  parentName: string;
+  parentPhone: string;
+}): Promise<{
+  parentLeave: ParentLeaveRequest | null;
+  autoSynced: boolean;
+  appliedDatesCount: number;
+}> {
+  const settings = (await db.settings.get('main')) ?? DEFAULT_SETTINGS;
+  if (settings.parentPortalEnabled === false) {
+    throw new Error('Fitur Izin Wali Murid saat ini sedang dinonaktifkan oleh sekolah.');
+  }
+
+  const dates = expandLeaveDates(input.startDate, input.endDate);
+  if (dates.length === 0) {
+    throw new Error('Rentang tanggal kehadiran tidak valid.');
+  }
+  if (input.status !== 'Hadir' && !input.reason.trim()) {
+    throw new Error('Keterangan ketidakhadiran wajib diisi.');
+  }
+
+  if (isD1Active()) {
+    const res = await d1SubmitParentLeave(input);
+    await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
+      if (res.parentLeave) {
+        await db.parentLeaves.put(res.parentLeave);
+      }
+      if (res.attendanceRecords.length > 0) {
+        await db.attendance.bulkPut(res.attendanceRecords);
+      }
+    });
+    return {
+      parentLeave: res.parentLeave,
+      autoSynced: res.autoSynced,
+      appliedDatesCount: res.attendanceRecords.length,
+    };
+  }
+
+  const now = new Date().toISOString();
+
+  if (input.status === 'Hadir') {
+    const cleanReason = input.reason.trim() || 'Hadir (dilaporkan wali murid)';
+    const noteText = formatParentLeaveNote(input.parentName, cleanReason);
+    await db.transaction('rw', db.attendance, async () => {
+      for (const date of dates) {
+        const existing = await db.attendance
+          .where('[date+classId+studentId]')
+          .equals([date, input.classId, input.studentId])
+          .first();
+
+        if (existing?.id) {
+          await db.attendance.update(existing.id, {
+            status: 'Hadir',
+            notes: noteText,
+            source: 'wali-murid',
+            parentLeaveId: undefined,
+            updatedAt: now,
+          });
+        } else {
+          await db.attendance.add({
+            date,
+            classId: input.classId,
+            studentId: input.studentId,
+            status: 'Hadir',
+            notes: noteText,
+            source: 'wali-murid',
+            updatedAt: now,
+          });
+        }
+      }
+    });
+
+    return {
+      parentLeave: null,
+      autoSynced: true,
+      appliedDatesCount: dates.length,
+    };
+  }
+
+  const autoSync = settings.autoSyncParentLeave !== false;
+  const approvalStatus: ParentLeaveApprovalStatus = autoSync ? 'auto' : 'pending';
+
+  const recordToSave: Omit<ParentLeaveRequest, 'id'> = {
+    studentId: input.studentId,
+    classId: input.classId,
+    status: input.status as ParentLeaveStatus,
+    startDate: input.startDate,
+    endDate: input.endDate,
+    reason: input.reason.trim(),
+    parentName: input.parentName.trim(),
+    parentPhone: input.parentPhone.trim(),
+    approvalStatus,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  let savedLeave!: ParentLeaveRequest;
+
+  await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
+    const leaveId = await db.parentLeaves.add(recordToSave as ParentLeaveRequest);
+    savedLeave = { ...recordToSave, id: leaveId };
+
+    if (autoSync) {
+      const noteText = formatParentLeaveNote(input.parentName, input.reason);
+      for (const date of dates) {
+        const existing = await db.attendance
+          .where('[date+classId+studentId]')
+          .equals([date, input.classId, input.studentId])
+          .first();
+
+        if (existing?.id) {
+          await db.attendance.update(existing.id, {
+            status: input.status as ParentLeaveStatus,
+            notes: noteText,
+            source: 'wali-murid',
+            parentLeaveId: leaveId,
+            updatedAt: now,
+          });
+        } else {
+          await db.attendance.add({
+            date,
+            classId: input.classId,
+            studentId: input.studentId,
+            status: input.status as ParentLeaveStatus,
+            notes: noteText,
+            source: 'wali-murid',
+            parentLeaveId: leaveId,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+  });
+
+  return {
+    parentLeave: savedLeave,
+    autoSynced: autoSync,
+    appliedDatesCount: autoSync ? dates.length : 0,
+  };
+}
+
+export async function updateParentLeaveApproval(
+  id: number,
+  action: 'approve' | 'reject'
+): Promise<void> {
+  const approvalStatus: Extract<ParentLeaveApprovalStatus, 'approved' | 'rejected'> =
+    action === 'approve' ? 'approved' : 'rejected';
+
+  if (isD1Active()) {
+    const res = await d1UpdateParentLeaveApproval(id, approvalStatus);
+    await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
+      await db.parentLeaves.put(res.parentLeave);
+      if (res.attendanceRecords.length > 0) {
+        await db.attendance.bulkPut(res.attendanceRecords);
+      }
+    });
+    return;
+  }
+
+  const leave = await db.parentLeaves.get(id);
+  if (!leave) {
+    throw new Error('Data laporan wali murid tidak ditemukan.');
+  }
+
+  const now = new Date().toISOString();
+  await db.transaction('rw', [db.parentLeaves, db.attendance], async () => {
+    await db.parentLeaves.update(id, {
+      approvalStatus,
+      updatedAt: now,
+    });
+
+    if (action === 'approve') {
+      const dates = expandLeaveDates(leave.startDate, leave.endDate);
+      const noteText = formatParentLeaveNote(leave.parentName, leave.reason);
+      for (const date of dates) {
+        const existing = await db.attendance
+          .where('[date+classId+studentId]')
+          .equals([date, leave.classId, leave.studentId])
+          .first();
+
+        if (existing?.id) {
+          await db.attendance.update(existing.id, {
+            status: leave.status,
+            notes: noteText,
+            source: 'wali-murid',
+            parentLeaveId: id,
+            updatedAt: now,
+          });
+        } else {
+          await db.attendance.add({
+            date,
+            classId: leave.classId,
+            studentId: leave.studentId,
+            status: leave.status,
+            notes: noteText,
+            source: 'wali-murid',
+            parentLeaveId: id,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+  });
+}
+
+export async function deleteParentLeaveRecord(id: number): Promise<void> {
+  if (isD1Active()) {
+    await d1DeleteParentLeave(id);
+  }
+  await db.parentLeaves.delete(id);
 }

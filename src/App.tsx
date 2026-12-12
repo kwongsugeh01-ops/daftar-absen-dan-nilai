@@ -12,16 +12,22 @@ import type {
   AttendanceRecord,
   GradeRecord,
   NavigationPage,
+  ParentAuthSession,
+  ParentLeaveRequest,
   SchoolClass,
   Student,
 } from './types/academic';
 import {
+  clearParentAuthSession,
+  getParentAuthSession,
   getSavedActivePage,
   getSidebarCollapsed,
   saveActivePage,
+  saveParentAuthSession,
   saveSidebarCollapsed,
 } from './utils/preferences';
 import { Layout } from './components/Layout';
+import { ParentPortalStandalone } from './components/ParentPortalStandalone';
 import { ToastContainer, type ToastItem } from './components/Toast';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { DashboardPage } from './pages/DashboardPage';
@@ -29,20 +35,35 @@ import { ClassesPage } from './pages/ClassesPage';
 import { StudentsPage } from './pages/StudentsPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { AttendanceRecapPage } from './pages/AttendanceRecapPage';
+import { ParentPortalPage } from './pages/ParentPortalPage';
 import { GradesPage } from './pages/GradesPage';
 import { ReportCardPage } from './pages/ReportCardPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { BackupPage } from './pages/BackupPage';
 
+function isParentPortalUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const portal = params.get('portal') || params.get('mode');
+  return portal === 'wali-murid';
+}
+
 export default function App() {
   const [activePage, setActivePage] = useState<NavigationPage>(() => getSavedActivePage());
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => getSidebarCollapsed());
+  const [standaloneParentMode, setStandaloneParentMode] = useState<boolean>(() =>
+    isParentPortalUrl()
+  );
+  const [parentSession, setParentSession] = useState<ParentAuthSession | null>(() =>
+    getParentAuthSession()
+  );
   const [ready, setReady] = useState(false);
 
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [grades, setGrades] = useState<GradeRecord[]>([]);
+  const [parentLeaves, setParentLeaves] = useState<ParentLeaveRequest[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -84,6 +105,9 @@ export default function App() {
     const subGrades = liveQuery(() => db.grades.toArray()).subscribe({
       next: (rows) => setGrades(rows),
     });
+    const subParentLeaves = liveQuery(() => db.parentLeaves.toArray()).subscribe({
+      next: (rows) => setParentLeaves(rows),
+    });
     const subSettings = liveQuery(() => db.settings.get('main')).subscribe({
       next: (row) => {
         if (row) setSettings(row);
@@ -96,6 +120,7 @@ export default function App() {
       subStudents.unsubscribe();
       subAttendance.unsubscribe();
       subGrades.unsubscribe();
+      subParentLeaves.unsubscribe();
       subSettings.unsubscribe();
     };
   }, []);
@@ -116,10 +141,44 @@ export default function App() {
   const handleResetFromStart = useCallback(async () => {
     const freshSettings = await resetEverythingIncludingSettings();
     setSettings(freshSettings);
+    setParentSession(null);
     setActivePage('dashboard');
     setSidebarCollapsed(false);
     notify('success', 'Aplikasi berhasil direset dari awal. Seluruh data telah dikosongkan.');
   }, [notify]);
+
+  const handleParentLoginSuccess = useCallback((session: ParentAuthSession) => {
+    saveParentAuthSession(session);
+    setParentSession(session);
+  }, []);
+
+  const handleParentLogout = useCallback(() => {
+    clearParentAuthSession();
+    setParentSession(null);
+  }, []);
+
+  const openStandaloneParentPortal = useCallback(() => {
+    setStandaloneParentMode(true);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('portal', 'wali-murid');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, []);
+
+  const exitStandaloneParentPortal = useCallback(() => {
+    setStandaloneParentMode(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('portal');
+      url.searchParams.delete('mode');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, []);
+
+  const pendingParentLeavesCount = parentLeaves.filter(
+    (l) => l.approvalStatus === 'pending'
+  ).length;
 
   if (!ready) {
     return (
@@ -142,6 +201,19 @@ export default function App() {
           }}
           onNotify={notify}
         />
+      ) : standaloneParentMode ? (
+        <ParentPortalStandalone
+          settings={settings}
+          classes={classes}
+          students={students}
+          attendance={attendance}
+          parentLeaves={parentLeaves}
+          parentSession={parentSession}
+          onLoginSuccess={handleParentLoginSuccess}
+          onLogout={handleParentLogout}
+          onExitStandalone={exitStandaloneParentPortal}
+          onNotify={notify}
+        />
       ) : (
       <Layout
         activePage={activePage}
@@ -151,6 +223,7 @@ export default function App() {
         settings={settings}
         students={students}
         classes={classes}
+        pendingParentLeavesCount={pendingParentLeavesCount}
       >
         <AnimatePresence mode="wait">
           <motion.div
@@ -166,6 +239,7 @@ export default function App() {
                 students={students}
                 attendance={attendance}
                 grades={grades}
+                parentLeaves={parentLeaves}
                 settings={settings}
                 onNavigate={handleNavigate}
               />
@@ -209,6 +283,18 @@ export default function App() {
                 attendance={attendance}
                 settings={settings}
                 onNavigate={handleNavigate}
+              />
+            )}
+
+            {activePage === 'parent-portal' && (
+              <ParentPortalPage
+                classes={classes}
+                students={students}
+                parentLeaves={parentLeaves}
+                settings={settings}
+                onNavigate={handleNavigate}
+                onOpenStandalone={openStandaloneParentPortal}
+                onNotify={notify}
               />
             )}
 

@@ -27,6 +27,7 @@ import type {
   AttendanceRecord,
   GradeRecord,
   NavigationPage,
+  ParentLeaveRequest,
   SchoolClass,
   Student,
 } from '../types/academic';
@@ -38,6 +39,7 @@ interface DashboardPageProps {
   students: Student[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
+  parentLeaves?: ParentLeaveRequest[];
   settings: AppSettings;
   onNavigate: (page: NavigationPage) => void;
 }
@@ -49,6 +51,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   students,
   attendance,
   grades,
+  parentLeaves = [],
   settings,
   onNavigate,
 }) => {
@@ -364,7 +367,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-3.5 flex justify-end">
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('parent-portal')}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#574158] hover:text-[#423243]"
+                  >
+                    <span>
+                      Portal Wali Murid (
+                      {settings.parentPortalEnabled !== false ? 'Aktif' : 'Nonaktif'}
+                      {parentLeaves.filter((l) => l.approvalStatus === 'pending').length > 0
+                        ? ` · ${parentLeaves.filter((l) => l.approvalStatus === 'pending').length} tunggu`
+                        : ''}
+                      )
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('attendance')}

@@ -6,6 +6,10 @@ import type {
   Gender,
   GradeRecord,
   GradeWeights,
+  ParentAuthSession,
+  ParentLeaveApprovalStatus,
+  ParentLeaveRequest,
+  ParentLeaveStatus,
   PredicateRule,
   SchoolClass,
   SchoolLevel,
@@ -73,6 +77,9 @@ export const DEFAULT_D1_SETTINGS: AppSettings = {
   weights: DEFAULT_D1_WEIGHTS,
   predicateRules: DEFAULT_D1_PREDICATES,
   onboardingCompleted: false,
+  parentPortalEnabled: true,
+  autoSyncParentLeave: true,
+  parentAccessCode: '',
 };
 
 interface SettingsDbRow {
@@ -89,12 +96,16 @@ interface SettingsDbRow {
   weightsJson: string;
   predicateRulesJson: string;
   onboardingCompleted: number;
+  parentPortalEnabled?: number;
+  autoSyncParentLeave?: number;
+  parentAccessCode?: string;
   updatedAt?: string;
 }
 
 const VALID_LEVELS: SchoolLevel[] = ['PAUD', 'SD', 'SMP', 'SMA'];
 const VALID_GENDERS: Gender[] = ['Laki-laki', 'Perempuan'];
 const VALID_STATUSES: AttendanceStatus[] = ['Hadir', 'Izin', 'Sakit', 'Alpa'];
+const VALID_PARENT_LEAVE_STATUSES: ParentLeaveStatus[] = ['Izin', 'Sakit', 'Alpa'];
 const VALID_SEMESTERS: SemesterType[] = ['Ganjil', 'Genap'];
 
 const initializedDbs = new WeakSet<D1Database>();
@@ -114,6 +125,9 @@ const DDL_QUERIES = [
     weightsJson TEXT NOT NULL DEFAULT '{"tugas":20,"harian":20,"praktik":20,"uts":20,"uas":20}',
     predicateRulesJson TEXT NOT NULL DEFAULT '[{"grade":"A","minScore":90,"label":"Sangat Baik"},{"grade":"B","minScore":80,"label":"Baik"},{"grade":"C","minScore":70,"label":"Cukup"},{"grade":"D","minScore":0,"label":"Perlu Bimbingan"}]',
     onboardingCompleted INTEGER NOT NULL DEFAULT 0,
+    parentPortalEnabled INTEGER NOT NULL DEFAULT 1,
+    autoSyncParentLeave INTEGER NOT NULL DEFAULT 1,
+    parentAccessCode TEXT NOT NULL DEFAULT '',
     updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
   )`,
   `CREATE TABLE IF NOT EXISTS classes (
@@ -147,10 +161,28 @@ const DDL_QUERIES = [
     studentId INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('Hadir', 'Izin', 'Sakit', 'Alpa')),
     notes TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'guru',
+    parentLeaveId INTEGER DEFAULT NULL,
     updatedAt TEXT NOT NULL,
     UNIQUE (date, classId, studentId),
     FOREIGN KEY (classId) REFERENCES classes(id) ON UPDATE CASCADE ON DELETE CASCADE,
     FOREIGN KEY (studentId) REFERENCES students(id) ON UPDATE CASCADE ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS parent_leaves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    studentId INTEGER NOT NULL,
+    classId INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('Izin', 'Sakit', 'Alpa')),
+    startDate TEXT NOT NULL,
+    endDate TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    parentName TEXT NOT NULL DEFAULT '',
+    parentPhone TEXT NOT NULL DEFAULT '',
+    approvalStatus TEXT NOT NULL CHECK (approvalStatus IN ('auto', 'pending', 'approved', 'rejected')),
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    FOREIGN KEY (studentId) REFERENCES students(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    FOREIGN KEY (classId) REFERENCES classes(id) ON UPDATE CASCADE ON DELETE CASCADE
   )`,
   `CREATE TABLE IF NOT EXISTS grades (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -175,6 +207,7 @@ const DDL_QUERIES = [
   'CREATE INDEX IF NOT EXISTS idx_students_fullName ON students(fullName)',
   'CREATE INDEX IF NOT EXISTS idx_attendance_date_class ON attendance(date, classId)',
   'CREATE INDEX IF NOT EXISTS idx_attendance_studentId ON attendance(studentId)',
+  'CREATE INDEX IF NOT EXISTS idx_parent_leaves_studentId ON parent_leaves(studentId)',
   'CREATE INDEX IF NOT EXISTS idx_grades_studentId ON grades(studentId)',
   'CREATE INDEX IF NOT EXISTS idx_grades_class_sub_sem ON grades(classId, subject, semester, academicYear)',
 ];
@@ -229,6 +262,21 @@ export async function ensureSchema(db: D1Database, useExec: boolean): Promise<vo
     await db.batch(DDL_QUERIES.map((q) => db.prepare(q)));
   }
 
+  const alterColumns = [
+    'ALTER TABLE settings ADD COLUMN parentPortalEnabled INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE settings ADD COLUMN autoSyncParentLeave INTEGER NOT NULL DEFAULT 1',
+    "ALTER TABLE settings ADD COLUMN parentAccessCode TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE attendance ADD COLUMN source TEXT NOT NULL DEFAULT 'guru'",
+    'ALTER TABLE attendance ADD COLUMN parentLeaveId INTEGER DEFAULT NULL',
+  ];
+  for (const sql of alterColumns) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // Ignore if column already exists
+    }
+  }
+
   initializedDbs.add(db);
 }
 
@@ -278,6 +326,11 @@ function mapSettingsRow(row: SettingsDbRow | null): AppSettings {
         ? predicateRules
         : DEFAULT_D1_PREDICATES,
     onboardingCompleted: Boolean(row.onboardingCompleted),
+    parentPortalEnabled:
+      row.parentPortalEnabled === undefined ? true : Boolean(row.parentPortalEnabled),
+    autoSyncParentLeave:
+      row.autoSyncParentLeave === undefined ? true : Boolean(row.autoSyncParentLeave),
+    parentAccessCode: row.parentAccessCode ?? '',
   };
 }
 
@@ -297,6 +350,9 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
       ? settings.predicateRules
       : DEFAULT_D1_PREDICATES;
   const onboardingFlag = settings.onboardingCompleted ? 1 : 0;
+  const parentPortalFlag = settings.parentPortalEnabled === false ? 0 : 1;
+  const autoSyncFlag = settings.autoSyncParentLeave === false ? 0 : 1;
+  const parentAccessCode = (settings.parentAccessCode ?? '').trim();
   const now = new Date().toISOString();
 
   await db
@@ -304,8 +360,9 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
       `INSERT INTO settings (
         id, schoolName, schoolLevel, schoolAddress, schoolLogo,
         principalName, operatorName, activeAcademicYear, activeSemester,
-        subjectsJson, weightsJson, predicateRulesJson, onboardingCompleted, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        subjectsJson, weightsJson, predicateRulesJson, onboardingCompleted,
+        parentPortalEnabled, autoSyncParentLeave, parentAccessCode, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         schoolName = excluded.schoolName,
         schoolLevel = excluded.schoolLevel,
@@ -319,6 +376,9 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
         weightsJson = excluded.weightsJson,
         predicateRulesJson = excluded.predicateRulesJson,
         onboardingCompleted = excluded.onboardingCompleted,
+        parentPortalEnabled = excluded.parentPortalEnabled,
+        autoSyncParentLeave = excluded.autoSyncParentLeave,
+        parentAccessCode = excluded.parentAccessCode,
         updatedAt = excluded.updatedAt`
     )
     .bind(
@@ -335,6 +395,9 @@ async function upsertSettingsRow(db: D1Database, settings: AppSettings): Promise
       JSON.stringify(weights),
       JSON.stringify(predicateRules),
       onboardingFlag,
+      parentPortalFlag,
+      autoSyncFlag,
+      parentAccessCode,
       now
     )
     .run();
@@ -402,13 +465,15 @@ export async function handleHealth(env: CloudflareEnv): Promise<{
 
 export async function handleBootstrap(env: CloudflareEnv) {
   const { db } = await getReadyD1(env);
-  const [settings, classesRes, studentsRes, attendanceRes, gradesRes] = await Promise.all([
-    readOrInitSettings(db),
-    db.prepare('SELECT * FROM classes ORDER BY id ASC').all<SchoolClass>(),
-    db.prepare('SELECT * FROM students ORDER BY id ASC').all<Student>(),
-    db.prepare('SELECT * FROM attendance ORDER BY id ASC').all<AttendanceRecord>(),
-    db.prepare('SELECT * FROM grades ORDER BY id ASC').all<GradeRecord>(),
-  ]);
+  const [settings, classesRes, studentsRes, attendanceRes, gradesRes, parentLeavesRes] =
+    await Promise.all([
+      readOrInitSettings(db),
+      db.prepare('SELECT * FROM classes ORDER BY id ASC').all<SchoolClass>(),
+      db.prepare('SELECT * FROM students ORDER BY id ASC').all<Student>(),
+      db.prepare('SELECT * FROM attendance ORDER BY id ASC').all<AttendanceRecord>(),
+      db.prepare('SELECT * FROM grades ORDER BY id ASC').all<GradeRecord>(),
+      db.prepare('SELECT * FROM parent_leaves ORDER BY id DESC').all<ParentLeaveRequest>(),
+    ]);
 
   return {
     ok: true,
@@ -417,6 +482,7 @@ export async function handleBootstrap(env: CloudflareEnv) {
     students: studentsRes.results ?? [],
     attendance: attendanceRes.results ?? [],
     grades: gradesRes.results ?? [],
+    parentLeaves: parentLeavesRes.results ?? [],
   };
 }
 
@@ -819,6 +885,7 @@ export async function handleDeleteStudent(
   await db.batch([
     db.prepare('DELETE FROM attendance WHERE studentId = ?').bind(id),
     db.prepare('DELETE FROM grades WHERE studentId = ?').bind(id),
+    db.prepare('DELETE FROM parent_leaves WHERE studentId = ?').bind(id),
     db.prepare('DELETE FROM students WHERE id = ?').bind(id),
   ]);
 
@@ -949,6 +1016,8 @@ export async function handlePutAttendance(
       studentId: number;
       status: AttendanceStatus;
       notes?: string;
+      source?: string;
+      parentLeaveId?: number;
       updatedAt?: string;
     }>;
   }
@@ -979,12 +1048,26 @@ export async function handlePutAttendance(
       throw new ApiHttpError('ID siswa pada absensi tidak valid.', 400);
     }
     const status: AttendanceStatus = VALID_STATUSES.includes(rec.status) ? rec.status : 'Hadir';
+    const source = rec.source === 'wali-murid' ? 'wali-murid' : 'guru';
+    const parentLeaveId =
+      Number.isInteger(rec.parentLeaveId) && Number(rec.parentLeaveId) > 0
+        ? Number(rec.parentLeaveId)
+        : null;
     return db
       .prepare(
-        `INSERT INTO attendance (date, classId, studentId, status, notes, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO attendance (date, classId, studentId, status, notes, source, parentLeaveId, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .bind(date, classId, studentId, status, (rec.notes ?? '').trim(), rec.updatedAt || now);
+      .bind(
+        date,
+        classId,
+        studentId,
+        status,
+        (rec.notes ?? '').trim(),
+        source,
+        parentLeaveId,
+        rec.updatedAt || now
+      );
   });
 
   await runInBatches(db, [deleteStmt, ...insertStmts]);
@@ -1292,6 +1375,7 @@ export async function handleRestoreBackup(
   await db.batch([
     db.prepare('DELETE FROM grades'),
     db.prepare('DELETE FROM attendance'),
+    db.prepare('DELETE FROM parent_leaves'),
     db.prepare('DELETE FROM students'),
     db.prepare('DELETE FROM classes'),
   ]);
@@ -1471,6 +1555,40 @@ export async function handleRestoreBackup(
   });
   await runInBatches(db, gradeStmts);
 
+  const leaveRows = Array.isArray(payload.parentLeaves) ? payload.parentLeaves : [];
+  const leaveStmts: D1PreparedStatement[] = leaveRows.map((l) => {
+    const leaveStatus: ParentLeaveStatus = VALID_PARENT_LEAVE_STATUSES.includes(l.status)
+      ? l.status
+      : 'Izin';
+    const approval: ParentLeaveApprovalStatus =
+      l.approvalStatus === 'pending' ||
+      l.approvalStatus === 'approved' ||
+      l.approvalStatus === 'rejected'
+        ? l.approvalStatus
+        : 'auto';
+    return db
+      .prepare(
+        `INSERT INTO parent_leaves (
+          studentId, classId, status, startDate, endDate, reason,
+          parentName, parentPhone, approvalStatus, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        Number(l.studentId),
+        Number(l.classId),
+        leaveStatus,
+        String(l.startDate ?? ''),
+        String(l.endDate ?? ''),
+        String(l.reason ?? '').trim(),
+        String(l.parentName ?? '').trim(),
+        String(l.parentPhone ?? '').trim(),
+        approval,
+        l.createdAt || now,
+        l.updatedAt || now
+      );
+  });
+  await runInBatches(db, leaveStmts);
+
   return { ok: true };
 }
 
@@ -1480,6 +1598,7 @@ export async function handleWipeAll(env: CloudflareEnv, includeSettings: boolean
   await db.batch([
     db.prepare('DELETE FROM grades'),
     db.prepare('DELETE FROM attendance'),
+    db.prepare('DELETE FROM parent_leaves'),
     db.prepare('DELETE FROM students'),
     db.prepare('DELETE FROM classes'),
   ]);
@@ -1489,4 +1608,384 @@ export async function handleWipeAll(env: CloudflareEnv, includeSettings: boolean
     return { ok: true, settings: freshSettings };
   }
   return { ok: true };
+}
+
+function expandD1LeaveDates(startDate: string, endDate: string): string[] {
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return [];
+  }
+  const dates: string[] = [];
+  const cursor = new Date(start);
+  let guard = 0;
+  while (cursor <= end && guard < 60) {
+    const y = cursor.getFullYear();
+    const m = String(cursor.getMonth() + 1).padStart(2, '0');
+    const d = String(cursor.getDate()).padStart(2, '0');
+    dates.push(`${y}-${m}-${d}`);
+    cursor.setDate(cursor.getDate() + 1);
+    guard++;
+  }
+  return dates;
+}
+
+function formatD1ParentNote(parentName: string, reason: string): string {
+  const cleanParent = parentName.trim();
+  const cleanReason = reason.trim();
+  return cleanParent ? `[Wali Murid: ${cleanParent}] ${cleanReason}` : `[Wali Murid] ${cleanReason}`;
+}
+
+function normalizePhoneDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('62') && digits.length > 6) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function matchStudentBirthDate(storedDate: string, input: string): boolean {
+  const cleanStored = storedDate.trim();
+  const cleanInput = input.trim();
+  if (!cleanStored || !cleanInput) return false;
+  if (cleanStored === cleanInput) return true;
+
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanStored);
+  if (!isoMatch) return false;
+  const [, yyyy, mm, dd] = isoMatch;
+  const variants = [
+    `${yyyy}-${mm}-${dd}`,
+    `${dd}-${mm}-${yyyy}`,
+    `${dd}/${mm}/${yyyy}`,
+    `${yyyy}/${mm}/${dd}`,
+    `${dd}${mm}${yyyy}`,
+    `${yyyy}${mm}${dd}`,
+  ];
+  return variants.includes(cleanInput);
+}
+
+function verifyStudentParentCredential(
+  student: Student,
+  credential: string,
+  parentAccessCode?: string
+): boolean {
+  const cleanCred = credential.trim();
+  if (!cleanCred) return false;
+
+  const cleanCode = (parentAccessCode ?? '').trim();
+  if (cleanCode && cleanCred === cleanCode) {
+    return true;
+  }
+
+  if (student.birthDate && matchStudentBirthDate(student.birthDate, cleanCred)) {
+    return true;
+  }
+
+  const storedPhone = normalizePhoneDigits(student.parentPhone ?? '');
+  const inputPhone = normalizePhoneDigits(cleanCred);
+  if (storedPhone.length >= 6 && inputPhone === storedPhone) {
+    return true;
+  }
+
+  const cleanNisn = (student.nisn ?? '').trim();
+  if (cleanNisn && cleanCred === cleanNisn) {
+    return true;
+  }
+
+  const hasStudentVerifier =
+    Boolean(student.birthDate?.trim()) || Boolean(storedPhone) || Boolean(cleanNisn);
+  if (!cleanCode && !hasStudentVerifier) {
+    return student.fullName.trim().toLowerCase() === cleanCred.toLowerCase();
+  }
+
+  return false;
+}
+
+export async function handleParentLogin(
+  env: CloudflareEnv,
+  body: { nis?: string; credential?: string }
+) {
+  const { db } = await getReadyD1(env);
+  const settings = await readOrInitSettings(db);
+  if (settings.parentPortalEnabled === false) {
+    throw new ApiHttpError('Fitur Portal Wali Murid sedang dinonaktifkan oleh sekolah.', 403);
+  }
+
+  const nis = (body?.nis ?? '').trim();
+  const credential = (body?.credential ?? '').trim();
+  if (!nis || !credential) {
+    throw new ApiHttpError('NIS siswa dan kode verifikasi wajib diisi.', 400);
+  }
+
+  const student = await db
+    .prepare('SELECT * FROM students WHERE LOWER(nis) = LOWER(?)')
+    .bind(nis)
+    .first<Student>();
+
+  if (!student || !student.id) {
+    throw new ApiHttpError('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.', 401);
+  }
+
+  const valid = verifyStudentParentCredential(student, credential, settings.parentAccessCode);
+  if (!valid) {
+    throw new ApiHttpError('NIS siswa tidak ditemukan atau kode verifikasi tidak sesuai.', 401);
+  }
+
+  const session: ParentAuthSession = {
+    studentId: Number(student.id),
+    nis: student.nis,
+    fullName: student.fullName,
+    classId: Number(student.classId),
+    loggedInAt: new Date().toISOString(),
+  };
+
+  return { ok: true, session };
+}
+
+export async function handleGetParentLeaves(env: CloudflareEnv) {
+  const { db } = await getReadyD1(env);
+  const res = await db
+    .prepare('SELECT * FROM parent_leaves ORDER BY id DESC')
+    .all<ParentLeaveRequest>();
+  return { ok: true, parentLeaves: res.results ?? [] };
+}
+
+export async function handleCreateParentLeave(
+  env: CloudflareEnv,
+  body: {
+    studentId?: number;
+    classId?: number;
+    status?: AttendanceStatus;
+    startDate?: string;
+    endDate?: string;
+    reason?: string;
+    parentName?: string;
+    parentPhone?: string;
+  }
+) {
+  const { db } = await getReadyD1(env);
+  const settings = await readOrInitSettings(db);
+  if (settings.parentPortalEnabled === false) {
+    throw new ApiHttpError('Fitur Izin Wali Murid sedang dinonaktifkan oleh sekolah.', 403);
+  }
+
+  const studentId = Number(body.studentId);
+  const classId = Number(body.classId);
+  const status = body.status as AttendanceStatus;
+  const startDate = (body.startDate ?? '').trim();
+  const endDate = (body.endDate ?? startDate).trim();
+  const reason = (body.reason ?? '').trim();
+  const parentName = (body.parentName ?? '').trim();
+  const parentPhone = (body.parentPhone ?? '').trim();
+
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    throw new ApiHttpError('Siswa tidak valid.', 400);
+  }
+  if (!Number.isInteger(classId) || classId <= 0) {
+    throw new ApiHttpError('Kelas tidak valid.', 400);
+  }
+  if (!VALID_STATUSES.includes(status)) {
+    throw new ApiHttpError('Status kehadiran harus Hadir, Izin, Sakit, atau Alpa.', 400);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    throw new ApiHttpError('Format tanggal tidak valid (YYYY-MM-DD).', 400);
+  }
+  const dates = expandD1LeaveDates(startDate, endDate);
+  if (dates.length === 0) {
+    throw new ApiHttpError('Rentang tanggal kehadiran tidak valid.', 400);
+  }
+
+  const studentExists = await db
+    .prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+  if (!studentExists) {
+    throw new ApiHttpError('Data siswa tidak ditemukan.', 404);
+  }
+
+  const now = new Date().toISOString();
+
+  if (status === 'Hadir') {
+    const cleanReason = reason || 'Hadir (dilaporkan wali murid)';
+    const noteText = formatD1ParentNote(parentName, cleanReason);
+    const stmts = dates.map((date) =>
+      db
+        .prepare(
+          `INSERT INTO attendance (date, classId, studentId, status, notes, source, parentLeaveId, updatedAt)
+           VALUES (?, ?, ?, 'Hadir', ?, 'wali-murid', NULL, ?)
+           ON CONFLICT(date, classId, studentId) DO UPDATE SET
+             status = 'Hadir',
+             notes = excluded.notes,
+             source = 'wali-murid',
+             parentLeaveId = NULL,
+             updatedAt = excluded.updatedAt`
+        )
+        .bind(date, classId, studentId, noteText, now)
+    );
+    await runInBatches(db, stmts);
+
+    const placeholders = dates.map(() => '?').join(',');
+    const synced = await db
+      .prepare(
+        `SELECT * FROM attendance WHERE classId = ? AND studentId = ? AND date IN (${placeholders}) ORDER BY id ASC`
+      )
+      .bind(classId, studentId, ...dates)
+      .all<AttendanceRecord>();
+
+    return {
+      ok: true,
+      parentLeave: null,
+      autoSynced: true,
+      attendanceRecords: synced.results ?? [],
+    };
+  }
+
+  if (!reason) {
+    throw new ApiHttpError('Keterangan ketidakhadiran wajib diisi.', 400);
+  }
+
+  const autoSync = settings.autoSyncParentLeave !== false;
+  const approvalStatus: ParentLeaveApprovalStatus = autoSync ? 'auto' : 'pending';
+
+  const insertRes = await db
+    .prepare(
+      `INSERT INTO parent_leaves (
+        studentId, classId, status, startDate, endDate, reason,
+        parentName, parentPhone, approvalStatus, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      studentId,
+      classId,
+      status,
+      startDate,
+      endDate,
+      reason,
+      parentName,
+      parentPhone,
+      approvalStatus,
+      now,
+      now
+    )
+    .run();
+
+  const leaveId = Number(insertRes.meta.last_row_id || 0);
+  const createdLeave = leaveId
+    ? await db
+        .prepare('SELECT * FROM parent_leaves WHERE id = ?')
+        .bind(leaveId)
+        .first<ParentLeaveRequest>()
+    : await db
+        .prepare('SELECT * FROM parent_leaves ORDER BY id DESC LIMIT 1')
+        .first<ParentLeaveRequest>();
+
+  const attendanceRecords: AttendanceRecord[] = [];
+  if (autoSync && createdLeave?.id) {
+    const noteText = formatD1ParentNote(parentName, reason);
+    const stmts = dates.map((date) =>
+      db
+        .prepare(
+          `INSERT INTO attendance (date, classId, studentId, status, notes, source, parentLeaveId, updatedAt)
+           VALUES (?, ?, ?, ?, ?, 'wali-murid', ?, ?)
+           ON CONFLICT(date, classId, studentId) DO UPDATE SET
+             status = excluded.status,
+             notes = excluded.notes,
+             source = 'wali-murid',
+             parentLeaveId = excluded.parentLeaveId,
+             updatedAt = excluded.updatedAt`
+        )
+        .bind(date, classId, studentId, status, noteText, createdLeave.id, now)
+    );
+    await runInBatches(db, stmts);
+
+    const placeholders = dates.map(() => '?').join(',');
+    const synced = await db
+      .prepare(
+        `SELECT * FROM attendance WHERE classId = ? AND studentId = ? AND date IN (${placeholders}) ORDER BY id ASC`
+      )
+      .bind(classId, studentId, ...dates)
+      .all<AttendanceRecord>();
+    attendanceRecords.push(...(synced.results ?? []));
+  }
+
+  return {
+    ok: true,
+    parentLeave: createdLeave,
+    autoSynced: autoSync,
+    attendanceRecords,
+  };
+}
+
+export async function handleUpdateParentLeaveApproval(
+  env: CloudflareEnv,
+  rawId: string | number | undefined,
+  body: { approvalStatus?: string }
+) {
+  const id = parsePositiveId(rawId);
+  const { db } = await getReadyD1(env);
+
+  const leave = await db
+    .prepare('SELECT * FROM parent_leaves WHERE id = ?')
+    .bind(id)
+    .first<ParentLeaveRequest>();
+  if (!leave) {
+    throw new ApiHttpError('Data laporan wali murid tidak ditemukan.', 404);
+  }
+
+  const approvalStatus = body.approvalStatus === 'approved' ? 'approved' : 'rejected';
+  const now = new Date().toISOString();
+
+  await db
+    .prepare('UPDATE parent_leaves SET approvalStatus = ?, updatedAt = ? WHERE id = ?')
+    .bind(approvalStatus, now, id)
+    .run();
+
+  const updatedLeave = await db
+    .prepare('SELECT * FROM parent_leaves WHERE id = ?')
+    .bind(id)
+    .first<ParentLeaveRequest>();
+
+  const attendanceRecords: AttendanceRecord[] = [];
+  if (approvalStatus === 'approved') {
+    const dates = expandD1LeaveDates(leave.startDate, leave.endDate);
+    const noteText = formatD1ParentNote(leave.parentName, leave.reason);
+    const stmts = dates.map((date) =>
+      db
+        .prepare(
+          `INSERT INTO attendance (date, classId, studentId, status, notes, source, parentLeaveId, updatedAt)
+           VALUES (?, ?, ?, ?, ?, 'wali-murid', ?, ?)
+           ON CONFLICT(date, classId, studentId) DO UPDATE SET
+             status = excluded.status,
+             notes = excluded.notes,
+             source = 'wali-murid',
+             parentLeaveId = excluded.parentLeaveId,
+             updatedAt = excluded.updatedAt`
+        )
+        .bind(date, leave.classId, leave.studentId, leave.status, noteText, id, now)
+    );
+    await runInBatches(db, stmts);
+
+    if (dates.length > 0) {
+      const placeholders = dates.map(() => '?').join(',');
+      const synced = await db
+        .prepare(
+          `SELECT * FROM attendance WHERE classId = ? AND studentId = ? AND date IN (${placeholders}) ORDER BY id ASC`
+        )
+        .bind(leave.classId, leave.studentId, ...dates)
+        .all<AttendanceRecord>();
+      attendanceRecords.push(...(synced.results ?? []));
+    }
+  }
+
+  return { ok: true, parentLeave: updatedLeave, attendanceRecords };
+}
+
+export async function handleDeleteParentLeave(
+  env: CloudflareEnv,
+  rawId: string | number | undefined
+) {
+  const id = parsePositiveId(rawId);
+  const { db } = await getReadyD1(env);
+  await db.prepare('DELETE FROM parent_leaves WHERE id = ?').bind(id).run();
+  return { ok: true, id };
 }

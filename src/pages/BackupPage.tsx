@@ -75,12 +75,13 @@ export const BackupPage: React.FC<BackupPageProps> = ({
   const d1ConnectionMode = getD1ConnectionMode();
 
   const buildPayload = async (): Promise<BackupPayload> => {
-    const [allClasses, allStudents, allAttendance, allGrades, currentSettings] =
+    const [allClasses, allStudents, allAttendance, allGrades, allParentLeaves, currentSettings] =
       await Promise.all([
         db.classes.toArray(),
         db.students.toArray(),
         db.attendance.toArray(),
         db.grades.toArray(),
+        db.parentLeaves.toArray(),
         db.settings.get('main'),
       ]);
     return {
@@ -92,6 +93,7 @@ export const BackupPage: React.FC<BackupPageProps> = ({
       students: allStudents,
       attendance: allAttendance,
       grades: allGrades,
+      parentLeaves: allParentLeaves,
     };
   };
 

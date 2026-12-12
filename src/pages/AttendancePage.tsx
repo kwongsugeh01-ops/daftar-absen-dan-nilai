@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { CalendarCheck, CheckCheck, Edit3, RotateCcw, Save, Users } from 'lucide-react';
+import {
+  CalendarCheck,
+  CheckCheck,
+  Edit3,
+  RotateCcw,
+  Save,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import { resetAttendanceBatch, saveAttendanceBatch } from '../db/database';
 import type {
   AttendanceRecord,
+  AttendanceSource,
   AttendanceStatus,
   NavigationPage,
   SchoolClass,
@@ -25,6 +34,8 @@ interface AttendancePageProps {
 interface DraftEntry {
   status: AttendanceStatus;
   notes: string;
+  source?: AttendanceSource;
+  parentLeaveId?: number;
 }
 
 const STATUS_OPTIONS: { value: AttendanceStatus; activeClass: string }[] = [
@@ -75,7 +86,21 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
     );
   }, [attendance, classIdNum, selectedDate]);
 
-  const hasSavedAttendance = savedRecordsForDayAndClass.length > 0;
+  const parentAutoCount = useMemo(() => {
+    return savedRecordsForDayAndClass.filter((r) => r.source === 'wali-murid').length;
+  }, [savedRecordsForDayAndClass]);
+
+  const hasSavedAttendance = useMemo(() => {
+    if (savedRecordsForDayAndClass.length === 0) return false;
+    if (classStudents.length > 0) {
+      const savedStudentIds = new Set(savedRecordsForDayAndClass.map((r) => r.studentId));
+      const allCovered = classStudents.every(
+        (s) => s.id !== undefined && savedStudentIds.has(s.id)
+      );
+      if (allCovered) return true;
+    }
+    return savedRecordsForDayAndClass.some((r) => r.source !== 'wali-murid');
+  }, [savedRecordsForDayAndClass, classStudents]);
 
   useEffect(() => {
     const savedMap = new Map<number, AttendanceRecord>();
@@ -86,7 +111,12 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
       if (s.id === undefined) continue;
       const existing = savedMap.get(s.id);
       nextDrafts[s.id] = existing
-        ? { status: existing.status, notes: existing.notes || '' }
+        ? {
+            status: existing.status,
+            notes: existing.notes || '',
+            source: existing.source,
+            parentLeaveId: existing.parentLeaveId,
+          }
         : { status: 'Hadir', notes: '' };
     }
     setDrafts(nextDrafts);
@@ -115,6 +145,14 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
       [studentId]: {
         status: prev[studentId]?.status ?? 'Hadir',
         notes: prev[studentId]?.notes ?? '',
+        source:
+          patch.status && patch.status === 'Hadir'
+            ? 'guru'
+            : prev[studentId]?.source,
+        parentLeaveId:
+          patch.status && patch.status === 'Hadir'
+            ? undefined
+            : prev[studentId]?.parentLeaveId,
         ...patch,
       },
     }));
@@ -122,18 +160,30 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
 
   const handleMarkAllPresent = () => {
     setIsEditingSaved(true);
+    let preservedParentCount = 0;
     setDrafts((prev) => {
       const updated: Record<number, DraftEntry> = { ...prev };
       for (const s of classStudents) {
         if (s.id === undefined) continue;
+        const current = prev[s.id];
+        if (current?.source === 'wali-murid' && current.status !== 'Hadir') {
+          preservedParentCount++;
+          continue;
+        }
         updated[s.id] = {
           status: 'Hadir',
-          notes: prev[s.id]?.notes ?? '',
+          notes: current?.notes ?? '',
+          source: 'guru',
         };
       }
       return updated;
     });
-    onNotify('info', 'Seluruh siswa ditandai Hadir. Klik Simpan Absensi untuk menyimpan.');
+    onNotify(
+      'info',
+      preservedParentCount > 0
+        ? `Siswa lainnya ditandai Hadir (${preservedParentCount} laporan izin/sakit dari wali murid tetap dipertahankan). Klik Simpan Absensi untuk menyimpan.`
+        : 'Seluruh siswa ditandai Hadir. Klik Simpan Absensi untuk menyimpan.'
+    );
   };
 
   const handleSaveAttendance = async () => {
@@ -149,6 +199,8 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
           studentId: s.id,
           status: drafts[s.id]?.status ?? 'Hadir',
           notes: (drafts[s.id]?.notes ?? '').trim(),
+          source: drafts[s.id]?.source ?? 'guru',
+          parentLeaveId: drafts[s.id]?.parentLeaveId,
           updatedAt: now,
         }));
 
@@ -288,7 +340,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
 
           {classStudents.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#D5C6D3] pt-3 text-xs text-[#574158]">
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 {hasSavedAttendance ? (
                   <span className="font-semibold text-emerald-700">
                     Absensi tanggal {formatDateID(selectedDate)} sudah tersimpan
@@ -296,8 +348,18 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
                   </span>
                 ) : (
                   <span className="font-semibold text-amber-700">
-                    Belum ada catatan absensi tersimpan untuk tanggal {formatDateID(selectedDate)}
+                    Belum ada catatan absensi lengkap untuk tanggal {formatDateID(selectedDate)}
                   </span>
+                )}
+                {parentAutoCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('parent-portal')}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#D5C6D3] bg-[#FAF8F5] px-2.5 py-0.5 text-[11px] font-semibold text-[#6D546E] hover:bg-white"
+                  >
+                    <UserCheck className="h-3 w-3" />
+                    {parentAutoCount} otomatis dari Wali Murid
+                  </button>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
@@ -339,7 +401,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
                   transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.18) }}
                   className="rounded-[20px] border border-[#D9CCD7] bg-white p-4 shadow-xs space-y-3"
                 >
-                  <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-[#423243] break-words">
                         <span className="mr-1.5 font-mono text-xs text-[#8B748C] tabular-nums">
@@ -351,6 +413,12 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
                         NIS {s.nis}
                       </p>
                     </div>
+                    {entry.source === 'wali-murid' && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#ECE4EB] px-2.5 py-0.5 text-[10px] font-semibold text-[#6D546E]">
+                        <UserCheck className="h-3 w-3" />
+                        Wali Murid
+                      </span>
+                    )}
                   </div>
 
                   {/* All 4 attendance statuses rendered side-by-side in 4 equal columns without horizontal scrolling */}
@@ -440,7 +508,17 @@ export const AttendancePage: React.FC<AttendancePageProps> = ({
                         <td className="px-4 py-3 font-mono text-xs text-[#756276] tabular-nums">
                           {s.nis}
                         </td>
-                        <td className="px-4 py-3 font-semibold text-[#423243]">{s.fullName}</td>
+                        <td className="px-4 py-3 font-semibold text-[#423243]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{s.fullName}</span>
+                            {entry.source === 'wali-murid' && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#ECE4EB] px-2 py-0.5 text-[10px] font-semibold text-[#6D546E]">
+                                <UserCheck className="h-3 w-3" />
+                                Otomatis Wali Murid
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-4 py-3">
                           <div className="inline-flex rounded-full border border-[#D5C6D3] bg-[#FAF8F5] p-1 gap-1">
                             {STATUS_OPTIONS.map((opt) => {

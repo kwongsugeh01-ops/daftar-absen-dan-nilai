@@ -1,8 +1,12 @@
 import type {
   AppSettings,
   AttendanceRecord,
+  AttendanceStatus,
   BackupPayload,
   GradeRecord,
+  ParentAuthSession,
+  ParentLeaveApprovalStatus,
+  ParentLeaveRequest,
   SchoolClass,
   Student,
 } from '../types/academic';
@@ -39,6 +43,7 @@ interface BootstrapResponse {
   students: Student[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
+  parentLeaves?: ParentLeaveRequest[];
 }
 
 export async function checkD1Status(): Promise<boolean> {
@@ -246,4 +251,75 @@ export async function d1ResetAll(includeSettings: boolean): Promise<void> {
       method: 'DELETE',
     }
   );
+}
+
+export async function d1SubmitParentLeave(payload: {
+  studentId: number;
+  classId: number;
+  status: AttendanceStatus;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  parentName: string;
+  parentPhone: string;
+}): Promise<{
+  parentLeave: ParentLeaveRequest | null;
+  autoSynced: boolean;
+  attendanceRecords: AttendanceRecord[];
+}> {
+  const res = await apiJson<{
+    ok: boolean;
+    parentLeave: ParentLeaveRequest | null;
+    autoSynced?: boolean;
+    attendanceRecords: AttendanceRecord[];
+  }>('/api/parent-leaves', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    parentLeave: res.parentLeave ?? null,
+    autoSynced: res.autoSynced ?? res.parentLeave?.approvalStatus === 'auto',
+    attendanceRecords: res.attendanceRecords ?? [],
+  };
+}
+
+export async function d1LoginParent(
+  nis: string,
+  credential: string
+): Promise<ParentAuthSession> {
+  const res = await apiJson<{
+    ok: boolean;
+    session: ParentAuthSession;
+  }>('/api/parent-auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ nis, credential }),
+  });
+  return res.session;
+}
+
+export async function d1UpdateParentLeaveApproval(
+  id: number,
+  approvalStatus: Extract<ParentLeaveApprovalStatus, 'approved' | 'rejected'>
+): Promise<{
+  parentLeave: ParentLeaveRequest;
+  attendanceRecords: AttendanceRecord[];
+}> {
+  const res = await apiJson<{
+    ok: boolean;
+    parentLeave: ParentLeaveRequest;
+    attendanceRecords: AttendanceRecord[];
+  }>(`/api/parent-leaves/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ approvalStatus }),
+  });
+  return {
+    parentLeave: res.parentLeave,
+    attendanceRecords: res.attendanceRecords ?? [],
+  };
+}
+
+export async function d1DeleteParentLeave(id: number): Promise<void> {
+  await apiJson<{ ok: boolean }>(`/api/parent-leaves/${id}`, {
+    method: 'DELETE',
+  });
 }

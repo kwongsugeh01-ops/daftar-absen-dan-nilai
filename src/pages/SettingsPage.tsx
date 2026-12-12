@@ -134,6 +134,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         operatorName: form.operatorName.trim(),
         activeAcademicYear: form.activeAcademicYear.trim() || '2025/2026',
         onboardingCompleted: true,
+        parentPortalEnabled: form.parentPortalEnabled !== false,
+        autoSyncParentLeave: form.autoSyncParentLeave !== false,
+        parentAccessCode: (form.parentAccessCode ?? '').trim(),
       };
 
       let recalculatedGrades: GradeRecord[] = [];
@@ -495,6 +498,130 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      </AnimatedSection>
+
+      <AnimatedSection delay={0.18}>
+        <div className="rounded-[22px] border border-[#D9CCD7] bg-white p-6 space-y-4">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#423243]">
+              Pengaturan Fitur Wali Murid (Izin Ketidakhadiran)
+            </h2>
+            <p className="mt-0.5 text-xs text-[#756276]">
+              Atur apakah wali murid dapat melaporkan siswa yang tidak masuk (Izin, Sakit, atau Alpa)
+              beserta keterangannya agar otomatis masuk ke dalam aplikasi absensi.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#D9CCD7] bg-[#FAF8F5] p-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-[#423243]">Fitur Wali Murid</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      form.parentPortalEnabled !== false
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-red-100 text-red-700'
+                    }`}
+                  >
+                    {form.parentPortalEnabled !== false ? 'Aktif' : 'Nonaktif'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#756276]">
+                  Mengizinkan wali murid mengakses Portal Wali Murid untuk mengirim pemberitahuan
+                  izin, sakit, atau alpa siswa.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.parentPortalEnabled !== false}
+                onClick={() =>
+                  setForm((prev) => ({
+                    ...prev,
+                    parentPortalEnabled: !(prev.parentPortalEnabled !== false),
+                  }))
+                }
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none ${
+                  form.parentPortalEnabled !== false ? 'bg-[#6D546E]' : 'bg-[#C9B9C7]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    form.parentPortalEnabled !== false ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 rounded-2xl border border-[#D9CCD7] bg-[#FAF8F5] p-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-[#423243]">
+                    Otomatis Masuk Absensi
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      form.autoSyncParentLeave !== false
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {form.autoSyncParentLeave !== false ? 'Aktif' : 'Nonaktif'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-[#756276]">
+                  Jika aktif, saat siswa dilaporkan tidak masuk oleh wali murid, status dan
+                  keterangannya otomatis masuk ke daftar Absensi Harian.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.autoSyncParentLeave !== false}
+                disabled={form.parentPortalEnabled === false}
+                onClick={() =>
+                  setForm((prev) => ({
+                    ...prev,
+                    autoSyncParentLeave: !(prev.autoSyncParentLeave !== false),
+                  }))
+                }
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+                  form.autoSyncParentLeave !== false ? 'bg-emerald-600' : 'bg-[#C9B9C7]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    form.autoSyncParentLeave !== false ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-[#D9CCD7] bg-[#FAF8F5] p-4 space-y-2">
+            <label
+              htmlFor="settings-parent-access-code"
+              className="block text-xs font-bold text-[#423243]"
+            >
+              PIN / Kode Akses Login Wali Murid (Opsional)
+            </label>
+            <input
+              id="settings-parent-access-code"
+              type="text"
+              value={form.parentAccessCode ?? ''}
+              onChange={(e) => setForm({ ...form, parentAccessCode: e.target.value })}
+              placeholder="Contoh: 123456 (kosongkan jika verifikasi memakai Tanggal Lahir / No. HP Wali / NISN)"
+              className="w-full max-w-md rounded-xl border border-[#D5C6D3] bg-white px-3 py-2 text-sm text-[#423243] placeholder:text-[#8E7A8F] focus:border-[#6D546E] focus:outline-none"
+            />
+            <p className="text-[11px] leading-relaxed text-[#756276]">
+              Wali murid login menggunakan <span className="font-semibold text-[#423243]">NIS Siswa</span>{' '}
+              dan salah satu verifikasi: PIN akses ini (jika diisi), Tanggal Lahir siswa
+              (DD-MM-YYYY), No. HP Wali terdaftar, atau NISN. Setelah login, wali murid hanya dapat
+              menginput absen kehadiran anaknya.
+            </p>
           </div>
         </div>
       </AnimatedSection>
